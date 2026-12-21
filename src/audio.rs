@@ -1,3 +1,5 @@
+use rodio::cpal::traits::HostTrait;
+
 use rodio::{
     Decoder,
     OutputStream,
@@ -22,19 +24,62 @@ use std::time::Duration;
 const POSITION_UPDATE_INTERVAL: Duration = Duration::from_millis(50);
 const STABILITY_BUFFER_FRAMES: u32 = 4096;
 
-fn open_audio_stream() -> Result<OutputStream, rodio::StreamError> {
-    // Music playback favors stable buffering over ultra-low latency. If the
-    // device rejects this size, let Rodio retry supported configurations.
-    let buffered = OutputStreamBuilder::from_default_device()
-        .and_then(|builder| {
-            builder
-                .with_buffer_size(rodio::cpal::BufferSize::Fixed(
-                    STABILITY_BUFFER_FRAMES,
-                ))
-                .open_stream_or_fallback()
-        });
+fn open_stereo_stream(device: &rodio::Device) -> Option<OutputStream> {
+    let configurations = rodio::stream::supported_output_configs(device).ok()?;
 
-    buffered.or_else(|_| OutputStreamBuilder::open_default_stream())
+    for config in configurations.filter(|config| config.channels() == 2) {
+        let buffered = OutputStreamBuilder::default()
+            .with_device(device.clone())
+            .with_supported_config(&config)
+            .with_buffer_size(rodio::cpal::BufferSize::Fixed(
+                STABILITY_BUFFER_FRAMES,
+            ))
+            .open_stream();
+
+        if let Ok(stream) = buffered {
+            return Some(stream);
+        }
+
+        // Keep stereo even when the device rejects the larger preferred buffer.
+        let default_buffer = OutputStreamBuilder::default()
+            .with_device(device.clone())
+            .with_supported_config(&config)
+            .open_stream();
+        if let Ok(stream) = default_buffer {
+            return Some(stream);
+        }
+    }
+
+    None
+}
+
+fn open_audio_stream() -> Result<(OutputStream, bool), rodio::StreamError> {
+    let host = rodio::cpal::default_host();
+
+    if let Some(device) = host.default_output_device() {
+        if let Some(stream) = open_stereo_stream(&device) {
+            return Ok((stream, true));
+        }
+
+        // If the default device cannot provide stereo, retain compatibility
+        // with it (or another available output) and report the channel limit.
+        let buffered = OutputStreamBuilder::from_device(device)
+            .and_then(|builder| {
+                builder
+                    .with_buffer_size(rodio::cpal::BufferSize::Fixed(
+                        STABILITY_BUFFER_FRAMES,
+                    ))
+                    .open_stream_or_fallback()
+            });
+
+        let stream = buffered.or_else(|_| OutputStreamBuilder::open_default_stream())?;
+        let has_stereo = stream.config().channel_count() >= 2;
+        Ok((stream, has_stereo))
+    } else {
+        let stream = OutputStreamBuilder::open_default_stream()?;
+        let has_stereo = stream.config().channel_count() >= 2;
+        Ok((stream, has_stereo))
+    }
 }
 
 pub enum AudioCommand {
@@ -219,7 +264,13 @@ fn audio_worker(
 
                     if stream.is_none() {
                         match open_audio_stream() {
-                            Ok(output_stream) => {
+                            Ok((output_stream, has_stereo)) => {
+                                if !has_stereo {
+                                    let _ = events.send(AudioEvent::Warning {
+                                        id,
+                                        message: "The selected audio output is mono. Choose a stereo-capable output device for separate left and right channels.".to_owned(),
+                                    });
+                                }
                                 stream = Some(output_stream);
                             }
 
