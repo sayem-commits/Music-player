@@ -37,7 +37,7 @@ use eframe::egui::{
 
 use rand::seq::SliceRandom;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use std::sync::mpsc::{
@@ -97,6 +97,58 @@ enum SortMode {
     Duration,
 }
 
+fn restore_queue_order(queue: &mut [usize], original_order: &[usize]) {
+    let mut positions = HashMap::with_capacity(original_order.len());
+
+    for (position, index) in original_order.iter().enumerate() {
+        positions.entry(*index).or_insert(position);
+    }
+
+    queue.sort_by_key(|index| {
+        positions.get(index).copied().unwrap_or(usize::MAX)
+    });
+}
+
+fn next_queue_position(
+    current: Option<usize>,
+    queue_len: usize,
+    repeat_all: bool,
+    automatic: bool,
+) -> Option<usize> {
+    if queue_len == 0 {
+        return None;
+    }
+
+    let next = current
+        .map(|position| position.saturating_add(1))
+        .unwrap_or(0);
+
+    if next < queue_len {
+        Some(next)
+    } else if repeat_all || !automatic {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+fn previous_queue_position(
+    current: Option<usize>,
+    queue_len: usize,
+) -> Option<usize> {
+    if queue_len == 0 {
+        return None;
+    }
+
+    match current {
+        Some(position) if position > 0 && position < queue_len => {
+            Some(position - 1)
+        }
+
+        _ => Some(queue_len - 1),
+    }
+}
+
 struct Aurora {
     state: SavedState,
 
@@ -117,6 +169,8 @@ struct Aurora {
     visible: Vec<usize>,
 
     queue: Vec<usize>,
+
+    queue_order: Vec<usize>,
 
     queue_position: Option<usize>,
 
@@ -207,6 +261,8 @@ impl Aurora {
             visible,
 
             queue: Vec::new(),
+
+            queue_order: Vec::new(),
 
             queue_position: None,
 
@@ -325,7 +381,8 @@ impl Aurora {
             return;
         }
 
-        self.queue = self.visible.clone();
+        self.queue_order = self.visible.clone();
+        self.queue = self.queue_order.clone();
 
         if self.state.shuffle {
             self.queue.retain(
@@ -418,18 +475,12 @@ impl Aurora {
             return;
         }
 
-        let next_position = match self.queue_position {
-            Some(position) => position + 1,
-            None => 0,
-        };
-
-        let position = if next_position < self.queue.len() {
-            next_position
-        } else if self.state.repeat == RepeatMode::All
-            || !automatic
-        {
-            0
-        } else {
+        let Some(position) = next_queue_position(
+            self.queue_position,
+            self.queue.len(),
+            self.state.repeat == RepeatMode::All,
+            automatic,
+        ) else {
             self.playing = false;
             self.loaded = false;
             self.position = 0.0;
@@ -452,12 +503,11 @@ impl Aurora {
             return;
         }
 
-        let position = match self.queue_position {
-            Some(position) if position > 0 => {
-                position - 1
-            }
-
-            _ => self.queue.len() - 1,
+        let Some(position) = previous_queue_position(
+            self.queue_position,
+            self.queue.len(),
+        ) else {
+            return;
         };
 
         self.queue_position = Some(position);
@@ -479,7 +529,10 @@ impl Aurora {
                     &mut rand::thread_rng(),
                 );
             } else {
-                self.queue[start..].sort_unstable();
+                restore_queue_order(
+                    &mut self.queue[start..],
+                    &self.queue_order,
+                );
             }
         }
     }
@@ -707,10 +760,14 @@ impl Aurora {
                     self.error = Some(message);
                 }
 
-                AudioEvent::DeviceError(message) => {
+                AudioEvent::DeviceError {
+                    id,
+                    message,
+                } if id == self.playback_id => {
                     self.error = Some(message);
 
                     self.playing = false;
+                    self.loaded = false;
                 }
 
                 _ => {}
@@ -733,6 +790,23 @@ impl Aurora {
                     self.state.tracks.extend(tracks);
 
                     changed = true;
+                }
+
+                LibraryEvent::Warnings { count, examples } => {
+                    let message = if examples.is_empty() {
+                        format!(
+                            "Import completed with {} warning(s).",
+                            count
+                        )
+                    } else {
+                        format!(
+                            "Import completed with {} warning(s). Examples: {}",
+                            count,
+                            examples.join("; ")
+                        )
+                    };
+
+                    self.error = Some(message);
                 }
 
                 LibraryEvent::Finished => {
@@ -1840,10 +1914,30 @@ impl Aurora {
 
         if let Some(index) = queue_request {
             self.queue.push(index);
+            self.queue_order.push(index);
         }
 
         if let Some(row) = remove_request {
-            self.queue.remove(row);
+            if row < self.queue.len() {
+                let index = self.queue[row];
+                let occurrence = self.queue[..=row]
+                    .iter()
+                    .filter(|queued| **queued == index)
+                    .count()
+                    .saturating_sub(1);
+
+                self.queue.remove(row);
+
+                if let Some(order_row) = self.queue_order
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, queued)| **queued == index)
+                    .nth(occurrence)
+                    .map(|(position, _)| position)
+                {
+                    self.queue_order.remove(order_row);
+                }
+            }
 
             if let Some(position) = self.queue_position {
                 if row < position {
@@ -1884,6 +1978,7 @@ impl Aurora {
                 |ui| {
                     if ui.button("Clear Queue").clicked() {
                         self.queue.clear();
+                        self.queue_order.clear();
 
                         self.queue_position = None;
                     }
@@ -2242,6 +2337,7 @@ impl Aurora {
 
                                     self.visible.clear();
                                     self.queue.clear();
+                                    self.queue_order.clear();
 
                                     self.current = None;
                                     self.queue_position = None;
@@ -2484,5 +2580,36 @@ impl eframe::App for Aurora {
                 Duration::from_millis(100),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabling_shuffle_restores_the_original_order() {
+        let original = vec![3, 0, 2, 1];
+        let mut queue = vec![1, 3, 0, 2];
+
+        restore_queue_order(&mut queue, &original);
+
+        assert_eq!(queue, original);
+    }
+
+    #[test]
+    fn queue_navigation_obeys_repeat_and_manual_wrap() {
+        assert_eq!(next_queue_position(Some(0), 3, false, true), Some(1));
+        assert_eq!(next_queue_position(Some(2), 3, false, true), None);
+        assert_eq!(next_queue_position(Some(2), 3, true, true), Some(0));
+        assert_eq!(next_queue_position(Some(2), 3, false, false), Some(0));
+        assert_eq!(next_queue_position(None, 0, false, false), None);
+    }
+
+    #[test]
+    fn previous_track_wraps_and_handles_an_empty_queue() {
+        assert_eq!(previous_queue_position(Some(2), 3), Some(1));
+        assert_eq!(previous_queue_position(Some(0), 3), Some(2));
+        assert_eq!(previous_queue_position(None, 0), None);
     }
 }
