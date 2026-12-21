@@ -1,0 +1,326 @@
+use rodio::{
+    Decoder,
+    OutputStreamBuilder,
+    Sink,
+    Source,
+};
+
+use std::fs::File;
+use std::path::PathBuf;
+
+use std::sync::mpsc::{
+    self,
+    Receiver,
+    RecvTimeoutError,
+    Sender,
+};
+
+use std::thread;
+use std::time::Duration;
+
+pub enum AudioCommand {
+    Play {
+        id: u64,
+        path: PathBuf,
+        volume: f32,
+    },
+
+    Toggle,
+    Stop,
+    Seek(f64),
+    Volume(f32),
+    Shutdown,
+}
+
+pub enum AudioEvent {
+    Started {
+        id: u64,
+        duration: f64,
+    },
+
+    Position {
+        id: u64,
+        seconds: f64,
+    },
+
+    Playing {
+        id: u64,
+        value: bool,
+    },
+
+    Finished {
+        id: u64,
+    },
+
+    Error {
+        id: u64,
+        message: String,
+    },
+
+    Warning {
+        id: u64,
+        message: String,
+    },
+
+    DeviceError(String),
+}
+
+pub struct AudioEngine {
+    sender: Sender<AudioCommand>,
+    receiver: Receiver<AudioEvent>,
+}
+
+impl AudioEngine {
+    pub fn new(ctx: eframe::egui::Context) -> Self {
+        let (command_tx, command_rx) =
+            mpsc::channel::<AudioCommand>();
+
+        let (event_tx, event_rx) =
+            mpsc::channel::<AudioEvent>();
+
+        thread::spawn(move || {
+            audio_worker(command_rx, event_tx, ctx);
+        });
+
+        Self {
+            sender: command_tx,
+            receiver: event_rx,
+        }
+    }
+
+    pub fn send(&self, command: AudioCommand) {
+        let _ = self.sender.send(command);
+    }
+
+    pub fn receive(&self) -> Option<AudioEvent> {
+        self.receiver.try_recv().ok()
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        let _ = self.sender.send(AudioCommand::Shutdown);
+    }
+}
+
+fn audio_worker(
+    commands: Receiver<AudioCommand>,
+    events: Sender<AudioEvent>,
+    ctx: eframe::egui::Context,
+) {
+    let stream = match OutputStreamBuilder::open_default_stream() {
+        Ok(stream) => stream,
+
+        Err(error) => {
+            let _ = events.send(
+                AudioEvent::DeviceError(format!(
+                    "Unable to open audio device: {}",
+                    error
+                )),
+            );
+
+            ctx.request_repaint();
+            return;
+        }
+    };
+
+    let mut sink: Option<Sink> = None;
+
+    let mut current_id = 0_u64;
+
+    loop {
+        let active = sink
+            .as_ref()
+            .is_some_and(|player| !player.is_paused());
+
+        let command = if active {
+            match commands.recv_timeout(
+                Duration::from_millis(250),
+            ) {
+                Ok(command) => Some(command),
+
+                Err(RecvTimeoutError::Timeout) => None,
+
+                Err(RecvTimeoutError::Disconnected) => {
+                    break;
+                }
+            }
+        } else {
+            match commands.recv() {
+                Ok(command) => Some(command),
+                Err(_) => break,
+            }
+        };
+
+        if let Some(command) = command {
+            match command {
+                AudioCommand::Play {
+                    id,
+                    path,
+                    volume,
+                } => {
+                    current_id = id;
+
+                    if let Some(old_sink) = sink.take() {
+                        old_sink.stop();
+                    }
+
+                    let file = match File::open(&path) {
+                        Ok(file) => file,
+
+                        Err(error) => {
+                            let _ = events.send(
+                                AudioEvent::Error {
+                                    id,
+                                    message: format!(
+                                        "Cannot open {}: {}",
+                                        path.display(),
+                                        error
+                                    ),
+                                },
+                            );
+
+                            ctx.request_repaint();
+                            continue;
+                        }
+                    };
+
+                    let decoder = match Decoder::try_from(file) {
+                        Ok(decoder) => decoder,
+
+                        Err(error) => {
+                            let _ = events.send(
+                                AudioEvent::Error {
+                                    id,
+                                    message: format!(
+                                        "Unsupported audio: {}",
+                                        error
+                                    ),
+                                },
+                            );
+
+                            ctx.request_repaint();
+                            continue;
+                        }
+                    };
+
+                    let duration = decoder
+                        .total_duration()
+                        .map(|time| time.as_secs_f64())
+                        .unwrap_or(0.0);
+
+                    let player = Sink::connect_new(
+                        stream.mixer(),
+                    );
+
+                    player.set_volume(
+                        volume.clamp(0.0, 1.0),
+                    );
+
+                    player.append(decoder);
+                    player.play();
+
+                    sink = Some(player);
+
+                    let _ = events.send(
+                        AudioEvent::Started {
+                            id,
+                            duration,
+                        },
+                    );
+                }
+
+                AudioCommand::Toggle => {
+                    if let Some(player) = &sink {
+                        if player.is_paused() {
+                            player.play();
+                        } else {
+                            player.pause();
+                        }
+
+                        let _ = events.send(
+                            AudioEvent::Playing {
+                                id: current_id,
+                                value: !player.is_paused(),
+                            },
+                        );
+                    }
+                }
+
+                AudioCommand::Stop => {
+                    if let Some(player) = sink.take() {
+                        player.stop();
+                    }
+
+                    let _ = events.send(
+                        AudioEvent::Playing {
+                            id: current_id,
+                            value: false,
+                        },
+                    );
+                }
+
+                AudioCommand::Volume(volume) => {
+                    if let Some(player) = &sink {
+                        player.set_volume(
+                            volume.clamp(0.0, 1.0),
+                        );
+                    }
+                }
+
+                AudioCommand::Seek(seconds) => {
+                    if let Some(player) = &sink {
+                        if seconds.is_finite() {
+                            let target = Duration::from_secs_f64(
+                                seconds.clamp(0.0, 1_000_000.0),
+                            );
+
+                            if let Err(error) =
+                                player.try_seek(target)
+                            {
+                                let _ = events.send(
+                                    AudioEvent::Warning {
+                                        id: current_id,
+                                        message: format!(
+                                            "Seek unavailable: {}",
+                                            error
+                                        ),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+
+                AudioCommand::Shutdown => {
+                    if let Some(player) = sink.take() {
+                        player.stop();
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        if let Some(player) = &sink {
+            if player.empty() {
+                sink = None;
+
+                let _ = events.send(
+                    AudioEvent::Finished {
+                        id: current_id,
+                    },
+                );
+            } else {
+                let _ = events.send(
+                    AudioEvent::Position {
+                        id: current_id,
+                        seconds: player.get_pos().as_secs_f64(),
+                    },
+                );
+            }
+        }
+
+        ctx.request_repaint();
+    }
+}
