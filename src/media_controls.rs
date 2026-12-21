@@ -327,7 +327,7 @@ mod win {
                 0,
                 None,
                 None,
-                Some(instance.into()),
+                instance.into(),
                 None,
             )
         }
