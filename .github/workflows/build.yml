@@ -273,11 +273,27 @@ jobs:
         shell: pwsh
         run: |
           $installer = (Resolve-Path "dist/Aurora-Music-Setup.exe").Path
-          $testInstall = Join-Path $env:RUNNER_TEMP "Aurora Music Installer Test"
+          $testInstall = Join-Path $env:RUNNER_TEMP "AuroraMusicInstallerTest"
+          $installLog = Join-Path $env:RUNNER_TEMP "AuroraMusic-install.log"
+          $installerArgs = @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/SP-",
+            "/NOICONS",
+            "/DIR=$testInstall",
+            "/LOG=$installLog"
+          )
 
-          & $installer /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOICONS "/DIR=$testInstall"
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::Silent installer run failed."
+          & $installer @installerArgs
+          $installExitCode = $LASTEXITCODE
+          if ($installExitCode -ne 0) {
+            $details = if (Test-Path $installLog) {
+              (Get-Content $installLog -Tail 20) -join " | "
+            } else {
+              "No installer log was created."
+            }
+            Write-Host "::error::Silent installer failed with exit code ${installExitCode}: $details"
             exit 1
           }
 
@@ -289,8 +305,9 @@ jobs:
           }
 
           & $uninstaller /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::Silent uninstall run failed."
+          $uninstallExitCode = $LASTEXITCODE
+          if ($uninstallExitCode -ne 0) {
+            Write-Host "::error::Silent uninstall failed with exit code ${uninstallExitCode}."
             exit 1
           }
 
