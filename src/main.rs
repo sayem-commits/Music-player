@@ -1310,7 +1310,7 @@ impl Aurora {
 
                     columns[1].vertical_centered(|ui| {
                         ui.horizontal(|ui| {
-                            let controls_width = if compact { 138.0 } else { 244.0 };
+                            let controls_width = if compact { 138.0 } else { 252.0 };
                             let padding = (ui.available_width() - controls_width)
                                 .max(0.0)
                                 / 2.0;

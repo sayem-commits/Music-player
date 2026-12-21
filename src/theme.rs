@@ -603,7 +603,8 @@ fn paint_mode_icon(
     center: Pos2,
     color: Color32,
 ) {
-    let stroke = Stroke::new(1.8, color);
+    let stroke = Stroke::new(2.2, color);
+    let point = |offset: egui::Vec2| center + offset * 1.35;
 
     match icon {
         ModeIcon::Shuffle => {
@@ -615,22 +616,22 @@ fn paint_mode_icon(
                 (egui::vec2(-3.0, 6.0), egui::vec2(4.0, -5.0)),
                 (egui::vec2(4.0, -5.0), egui::vec2(7.0, -5.0)),
             ] {
-                painter.line_segment([center + from, center + to], stroke);
+                painter.line_segment([point(from), point(to)], stroke);
             }
             painter.line_segment(
-                [center + egui::vec2(7.0, 5.0), center + egui::vec2(3.5, 2.0)],
+                [point(egui::vec2(7.0, 5.0)), point(egui::vec2(3.5, 2.0))],
                 stroke,
             );
             painter.line_segment(
-                [center + egui::vec2(7.0, 5.0), center + egui::vec2(3.5, 8.0)],
+                [point(egui::vec2(7.0, 5.0)), point(egui::vec2(3.5, 8.0))],
                 stroke,
             );
             painter.line_segment(
-                [center + egui::vec2(7.0, -5.0), center + egui::vec2(3.5, -8.0)],
+                [point(egui::vec2(7.0, -5.0)), point(egui::vec2(3.5, -8.0))],
                 stroke,
             );
             painter.line_segment(
-                [center + egui::vec2(7.0, -5.0), center + egui::vec2(3.5, -2.0)],
+                [point(egui::vec2(7.0, -5.0)), point(egui::vec2(3.5, -2.0))],
                 stroke,
             );
         }
@@ -646,7 +647,7 @@ fn paint_mode_icon(
                 (egui::vec2(-5.0, 4.0), egui::vec2(-2.0, 1.0)),
                 (egui::vec2(-5.0, 4.0), egui::vec2(-2.0, 7.0)),
             ] {
-                painter.line_segment([center + from, center + to], stroke);
+                painter.line_segment([point(from), point(to)], stroke);
             }
 
             if matches!(icon, ModeIcon::RepeatOne) {
@@ -654,7 +655,7 @@ fn paint_mode_icon(
                     center,
                     egui::Align2::CENTER_CENTER,
                     "1",
-                    FontId::proportional(9.0),
+                    FontId::proportional(12.0),
                     color,
                 );
             }
@@ -785,18 +786,16 @@ pub fn mode_button(
     colors: Palette,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(34.0, 34.0),
+        egui::vec2(38.0, 38.0),
         Sense::click(),
     );
-    let background = if active {
-        colors.selected
-    } else if response.hovered() {
+    let background = if active || response.hovered() {
         colors.hover
     } else {
         Color32::TRANSPARENT
     };
     let icon_color = if active {
-        colors.accent
+        colors.text
     } else {
         colors.secondary
     };
@@ -808,7 +807,7 @@ pub fn mode_button(
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             9.0,
-            Stroke::new(1.0, colors.accent),
+            Stroke::new(1.0, colors.border),
         );
     }
 
