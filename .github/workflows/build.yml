@@ -1,0 +1,233 @@
+name: Build Aurora Music
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: Build Aurora Music Windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Verify Project Files
+        shell: pwsh
+        run: |
+          Write-Host "Checking Aurora Music project..."
+
+          $requiredFiles = @(
+            "Cargo.toml",
+            "src/main.rs",
+            "src/audio.rs",
+            "src/library.rs",
+            "src/theme.rs"
+          )
+
+          $missing = $false
+
+          foreach ($file in $requiredFiles) {
+            if (Test-Path $file) {
+              Write-Host "[FOUND] $file" -ForegroundColor Green
+            } else {
+              Write-Host "::error::Missing required file: $file"
+              $missing = $true
+            }
+          }
+
+          if ($missing) {
+            exit 1
+          }
+
+          Write-Host "All required project files found."
+
+      - name: Install Stable Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Check Rust Environment
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+          rustup show
+
+      - name: Cache Dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: aurora-${{ runner.os }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}
+          restore-keys: |
+            aurora-${{ runner.os }}-
+
+      - name: Download Dependencies
+        shell: pwsh
+        run: |
+          cargo fetch 2>&1 |
+            Tee-Object -FilePath dependencies.log
+
+          if ($LASTEXITCODE -ne 0) {
+            exit 1
+          }
+
+      - name: Check Rust Compilation
+        shell: pwsh
+        run: |
+          cargo check --release --all-targets 2>&1 |
+            Tee-Object -FilePath compiler-errors.log
+
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Rust compilation failed."
+            exit 1
+          }
+
+      - name: Run Unit Tests
+        shell: pwsh
+        run: |
+          cargo test --release 2>&1 |
+            Tee-Object -FilePath tests.log
+
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Unit tests failed."
+            exit 1
+          }
+
+      - name: Build Optimized Application
+        shell: pwsh
+        run: |
+          Write-Host "Building Aurora Music..."
+
+          cargo build --release 2>&1 |
+            Tee-Object -FilePath build.log
+
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Release build failed."
+            exit 1
+          }
+
+      - name: Prepare Executable
+        shell: pwsh
+        run: |
+          New-Item `
+            -ItemType Directory `
+            -Path "dist" `
+            -Force
+
+          $source = "target/release/aurora-music.exe"
+
+          if (!(Test-Path $source)) {
+            Write-Host "::error::Executable not found."
+            exit 1
+          }
+
+          Copy-Item `
+            $source `
+            "dist/Aurora-Music.exe" `
+            -Force
+
+          $size = (
+            Get-Item "dist/Aurora-Music.exe"
+          ).Length
+
+          $sizeMB = [math]::Round(
+            $size / 1MB,
+            2
+          )
+
+          Write-Host "Aurora Music built successfully."
+          Write-Host "Executable size: $sizeMB MB"
+
+      - name: Generate SHA256 Checksum
+        shell: pwsh
+        run: |
+          $hash = Get-FileHash `
+            "dist/Aurora-Music.exe" `
+            -Algorithm SHA256
+
+          "$($hash.Hash)  Aurora-Music.exe" |
+            Out-File `
+              "dist/SHA256.txt" `
+              -Encoding utf8
+
+      - name: Upload Aurora Music
+        uses: actions/upload-artifact@v6
+        with:
+          name: Aurora-Music-Windows-x64
+          path: |
+            dist/Aurora-Music.exe
+            dist/SHA256.txt
+          compression-level: 9
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Dependency Lockfile
+        uses: actions/upload-artifact@v6
+        with:
+          name: Aurora-Music-Cargo-Lock
+          path: Cargo.lock
+          if-no-files-found: ignore
+
+      - name: Upload Compilation Error Logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: Aurora-Music-Error-Logs
+          path: |
+            dependencies.log
+            compiler-errors.log
+            build.log
+            tests.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Build Summary
+        if: success()
+        shell: pwsh
+        run: |
+          $size = (
+            Get-Item "dist/Aurora-Music.exe"
+          ).Length
+
+          $sizeMB = [math]::Round(
+            $size / 1MB,
+            2
+          )
+
+          @"
+          # Aurora Music
+
+          ## Build Successful
+
+          | Property | Details |
+          |----------|---------|
+          | Application | Aurora Music |
+          | Version | 1.0.0 |
+          | Platform | Windows |
+          | Architecture | x64 |
+          | Language | Rust |
+          | Build | Optimized Release |
+          | Executable | Aurora-Music.exe |
+          | Size | $sizeMB MB |
+
+          Download Aurora-Music-Windows-x64
+          from the Artifacts section.
+          "@ | Out-File `
+            -FilePath $env:GITHUB_STEP_SUMMARY `
+            -Encoding utf8 `
+            -Append
