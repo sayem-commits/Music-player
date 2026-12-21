@@ -1,4 +1,4 @@
-name: Aurora Music - Windows Build
+name: Aurora Music - Windows Build and Installer
 
 on:
   push:
@@ -16,7 +16,7 @@ env:
 
 jobs:
   build-windows:
-    name: Build Aurora Music EXE
+    name: Build Aurora Music EXE and Installer
     runs-on: windows-latest
     timeout-minutes: 90
 
@@ -59,6 +59,7 @@ jobs:
           $requiredFiles = @(
             "Cargo.toml",
             "build.rs",
+            "installer.iss",
             "assets/aurora-music-icon.png",
             "assets/aurora-music.ico",
             "src/main.rs",
@@ -237,33 +238,96 @@ jobs:
           Write-Host "===================================="
 
       # ========================================
+      # BUILD AND TEST INSTALLER
+      # ========================================
+
+      - name: Compile Windows Installer
+        shell: pwsh
+        run: |
+          $programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+          $iscc = Join-Path $programFilesX86 'Inno Setup 6\ISCC.exe'
+
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+          }
+
+          if (!(Test-Path $iscc)) {
+            Write-Host "::error::Inno Setup compiler not found at $iscc"
+            exit 1
+          }
+
+          & $iscc /Qp "installer.iss"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Installer compilation failed."
+            exit 1
+          }
+
+          if (!(Test-Path "dist/Aurora-Music-Setup.exe")) {
+            Write-Host "::error::Installer output was not created."
+            exit 1
+          }
+
+          Write-Host "Windows installer compiled." -ForegroundColor Green
+
+      - name: Smoke-test install and uninstall
+        shell: pwsh
+        run: |
+          $installer = (Resolve-Path "dist/Aurora-Music-Setup.exe").Path
+          $testInstall = Join-Path $env:RUNNER_TEMP "Aurora Music Installer Test"
+
+          & $installer /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOICONS "/DIR=$testInstall"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Silent installer run failed."
+            exit 1
+          }
+
+          $appExe = Join-Path $testInstall "Aurora-Music.exe"
+          $uninstaller = Join-Path $testInstall "unins000.exe"
+          if (!(Test-Path $appExe) -or !(Test-Path $uninstaller)) {
+            Write-Host "::error::Installer did not place the app and uninstaller."
+            exit 1
+          }
+
+          & $uninstaller /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Silent uninstall run failed."
+            exit 1
+          }
+
+          if (Test-Path $appExe) {
+            Write-Host "::error::Uninstaller left the application executable behind."
+            exit 1
+          }
+
+          Write-Host "Install and uninstall smoke test passed." -ForegroundColor Green
+
+      # ========================================
       # GENERATE CHECKSUM
       # ========================================
 
-      - name: Generate SHA256 Checksum
+      - name: Generate SHA256 Checksums
         shell: pwsh
         run: |
-          $hash = Get-FileHash `
-            "dist/Aurora-Music.exe" `
-            -Algorithm SHA256
+          $checksums = @("Aurora-Music.exe", "Aurora-Music-Setup.exe") | ForEach-Object {
+            $file = Join-Path "dist" $_
+            $hash = Get-FileHash $file -Algorithm SHA256
+            "$($hash.Hash)  $_"
+          }
 
-          "$($hash.Hash)  Aurora-Music.exe" |
-            Out-File `
-              "dist/SHA256.txt" `
-              -Encoding utf8
-
-          Write-Host "SHA256 checksum generated."
+          $checksums | Out-File "dist/SHA256.txt" -Encoding utf8
+          Write-Host "Executable and installer checksums generated."
 
       # ========================================
       # UPLOAD WINDOWS APPLICATION
       # ========================================
 
-      - name: Upload Aurora Music EXE
+      - name: Upload Aurora Music EXE and Installer
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: Aurora-Music-Windows-x64
           path: |
             dist/Aurora-Music.exe
+            dist/Aurora-Music-Setup.exe
             dist/SHA256.txt
           if-no-files-found: error
           compression-level: 9
@@ -306,12 +370,10 @@ jobs:
         if: success()
         shell: pwsh
         run: |
-          $file = Get-Item "dist/Aurora-Music.exe"
-
-          $size = [math]::Round(
-            $file.Length / 1MB,
-            2
-          )
+          $exeFile = Get-Item "dist/Aurora-Music.exe"
+          $installerFile = Get-Item "dist/Aurora-Music-Setup.exe"
+          $exeSize = [math]::Round($exeFile.Length / 1MB, 2)
+          $installerSize = [math]::Round($installerFile.Length / 1MB, 2)
 
           $summary = @(
             '# Aurora Music - Build Successful'
@@ -322,8 +384,11 @@ jobs:
             '| Version | 1.0.0 |'
             '| Operating System | Windows |'
             '| Architecture | x64 |'
-            '| Executable | Aurora-Music.exe |'
-            "| Size | $size MB |"
+            '| Portable Executable | Aurora-Music.exe |'
+            "| Executable Size | $exeSize MB |"
+            '| Installer | Aurora-Music-Setup.exe |'
+            "| Installer Size | $installerSize MB |"
+            '| Install Scope | Per-user, with uninstaller |'
             '| Build Mode | Optimized Release |'
           )
 

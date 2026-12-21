@@ -25,6 +25,7 @@ use library::{
 };
 
 use theme::{
+    NavIcon,
     Palette,
     TransportIcon,
 };
@@ -72,7 +73,7 @@ fn main() -> eframe::Result<()> {
             .with_title(APP_NAME)
             .with_icon(std::sync::Arc::new(application_icon()))
             .with_inner_size([1240.0, 810.0])
-            .with_min_inner_size([980.0, 650.0])
+            .with_min_inner_size([520.0, 460.0])
             .with_resizable(true),
 
         vsync: true,
@@ -962,83 +963,104 @@ impl Aurora {
         ctx: &egui::Context,
         colors: Palette,
     ) {
+        let compact = ctx.screen_rect().width() < 860.0;
+        let width = if compact { 72.0 } else { 216.0 };
+        let margin = if compact { 9.0 } else { 15.0 };
+
         egui::SidePanel::left("navigation")
-            .exact_width(215.0)
+            .exact_width(width)
             .resizable(false)
             .frame(
                 egui::Frame::none()
                     .fill(colors.sidebar)
-                    .inner_margin(15.0),
+                    .inner_margin(margin),
             )
             .show(ctx, |ui| {
-                ui.add_space(12.0);
+                ui.add_space(10.0);
 
-                ui.horizontal(|ui| {
-                    theme::artwork(
-                        ui,
-                        None,
-                        38.0,
-                        colors,
-                    );
-
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("Aurora")
-                                .size(22.0)
-                                .strong(),
-                        );
-
-                        ui.label(
-                            RichText::new("Music Player")
-                                .size(12.0)
-                                .color(colors.secondary),
+                if compact {
+                    ui.vertical_centered(|ui| {
+                        theme::artwork(
+                            ui,
+                            None,
+                            40.0,
+                            colors,
                         );
                     });
-                });
+                } else {
+                    ui.horizontal(|ui| {
+                        theme::artwork(
+                            ui,
+                            None,
+                            38.0,
+                            colors,
+                        );
 
-                ui.add_space(26.0);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Aurora")
+                                    .size(21.0)
+                                    .strong(),
+                            );
 
-                ui.label(
-                    RichText::new("EXPLORE")
-                        .size(11.0)
-                        .strong()
-                        .color(colors.secondary),
-                );
+                            ui.label(
+                                RichText::new("Music Player")
+                                    .size(12.0)
+                                    .color(colors.secondary),
+                            );
+                        });
+                    });
+                }
 
-                ui.add_space(6.0);
+                ui.add_space(if compact { 18.0 } else { 25.0 });
 
-                for (page, label) in [
-                    (Page::Home, "Home"),
-                    (Page::Library, "Music Library"),
-                    (Page::Favorites, "Favorites"),
-                    (Page::Queue, "Play Queue"),
-                    (Page::NowPlaying, "Now Playing"),
+                if !compact {
+                    ui.label(
+                        RichText::new("EXPLORE")
+                            .size(10.0)
+                            .strong()
+                            .color(colors.secondary),
+                    );
+                    ui.add_space(6.0);
+                }
+
+                for (page, icon, label) in [
+                    (Page::Home, NavIcon::Home, "Home"),
+                    (Page::Library, NavIcon::Library, "Music Library"),
+                    (Page::Favorites, NavIcon::Favorites, "Favorites"),
+                    (Page::Queue, NavIcon::Queue, "Play Queue"),
+                    (Page::NowPlaying, NavIcon::NowPlaying, "Now Playing"),
                 ] {
                     if theme::nav_button(
                         ui,
+                        icon,
                         label,
                         self.page == page,
+                        compact,
                         colors,
                     ) {
                         self.change_page(page);
                     }
                 }
 
-                ui.add_space(24.0);
+                ui.add_space(if compact { 8.0 } else { 20.0 });
 
-                ui.label(
-                    RichText::new("MANAGE")
-                        .size(11.0)
-                        .strong()
-                        .color(colors.secondary),
-                );
-
-                ui.add_space(5.0);
+                if !compact {
+                    ui.label(
+                        RichText::new("MANAGE")
+                            .size(10.0)
+                            .strong()
+                            .color(colors.secondary),
+                    );
+                    ui.add_space(5.0);
+                }
 
                 if theme::nav_button(
                     ui,
-                    "+  Add Music",
+                    NavIcon::AddMusic,
+                    "Add Music",
                     false,
+                    compact,
                     colors,
                 ) {
                     self.open_dialog(false, ctx);
@@ -1046,37 +1068,36 @@ impl Aurora {
 
                 if theme::nav_button(
                     ui,
-                    "+  Add Folder",
+                    NavIcon::Folder,
+                    "Add Folder",
                     false,
+                    compact,
                     colors,
                 ) {
                     self.open_dialog(true, ctx);
                 }
 
                 ui.with_layout(
-                    egui::Layout::bottom_up(
-                        egui::Align::LEFT,
-                    ),
+                    egui::Layout::bottom_up(egui::Align::LEFT),
                     |ui| {
-                        ui.label(
-                            RichText::new(
-                                "Aurora Music  1.0.0",
-                            )
-                            .size(11.0)
-                            .color(colors.secondary),
-                        );
-
-                        ui.add_space(8.0);
+                        if !compact {
+                            ui.label(
+                                RichText::new("Aurora Music  1.0.0")
+                                    .size(11.0)
+                                    .color(colors.secondary),
+                            );
+                            ui.add_space(8.0);
+                        }
 
                         if theme::nav_button(
                             ui,
+                            NavIcon::Settings,
                             "Settings",
                             self.page == Page::Settings,
+                            compact,
                             colors,
                         ) {
-                            self.change_page(
-                                Page::Settings,
-                            );
+                            self.change_page(Page::Settings);
                         }
                     },
                 );
@@ -1088,17 +1109,20 @@ impl Aurora {
         ctx: &egui::Context,
         colors: Palette,
     ) {
+        let compact = ctx.screen_rect().width() < 920.0;
+        let height = if compact { 116.0 } else { 128.0 };
+        let horizontal_margin = if compact { 14.0 } else { 22.0 };
+        let vertical_margin = if compact { 8.0 } else { 10.0 };
+
         egui::TopBottomPanel::bottom("player_bar")
-            .exact_height(128.0)
+            .exact_height(height)
             .frame(
                 egui::Frame::none()
                     .fill(colors.surface)
-                    .inner_margin(
-                        egui::Margin::symmetric(
-                            22.0,
-                            10.0,
-                        ),
-                    ),
+                    .inner_margin(egui::Margin::symmetric(
+                        horizontal_margin,
+                        vertical_margin,
+                    )),
             )
             .show(ctx, |ui| {
                 let duration = self.duration.max(0.0);
@@ -1117,19 +1141,14 @@ impl Aurora {
                             .color(colors.secondary),
                     );
 
-                    let width = (
-                        ui.available_width() - 82.0
-                    )
-                    .max(60.0);
-
+                    let width = (ui.available_width() - 54.0).max(48.0);
                     let (bar_rect, response) = ui.allocate_exact_size(
-                        egui::vec2(width, 20.0),
+                        egui::vec2(width, 26.0),
                         egui::Sense::click_and_drag(),
                     );
-
-                    let track_rect = egui::Rect::from_min_max(
-                        egui::pos2(bar_rect.left(), bar_rect.center().y - 2.0),
-                        egui::pos2(bar_rect.right(), bar_rect.center().y + 2.0),
+                    let track_rect = egui::Rect::from_center_size(
+                        bar_rect.center(),
+                        egui::vec2(bar_rect.width(), 8.0),
                     );
 
                     if duration > 0.0
@@ -1144,7 +1163,6 @@ impl Aurora {
                                     / track_rect.width().max(1.0)
                             )
                             .clamp(0.0, 1.0);
-
                             value = f64::from(fraction) * duration;
                         }
 
@@ -1161,70 +1179,77 @@ impl Aurora {
                     let painter = ui.painter();
                     painter.rect_filled(
                         track_rect,
-                        2.0,
-                        colors.border,
+                        4.0,
+                        colors.progress_track,
                     );
 
-                    if let Some(progress) =
-                        progress_fraction(value, duration)
-                    {
-                        if progress > 0.0 {
+                    if let Some(progress) = progress_fraction(value, duration) {
+                        let filled_width = track_rect.width() * progress;
+                        if filled_width > 0.0 {
                             let fill_rect = egui::Rect::from_min_max(
                                 track_rect.min,
                                 egui::pos2(
-                                    track_rect.left()
-                                        + track_rect.width() * progress,
+                                    track_rect.left() + filled_width,
                                     track_rect.bottom(),
                                 ),
                             );
-
                             painter.rect_filled(
                                 fill_rect,
-                                2.0,
+                                4.0,
                                 colors.accent,
                             );
                         }
 
                         if self.current.is_some() {
+                            let knob_center = egui::pos2(
+                                track_rect.left() + filled_width,
+                                track_rect.center().y,
+                            );
                             painter.circle_filled(
-                                egui::pos2(
-                                    track_rect.left()
-                                        + track_rect.width() * progress,
-                                    track_rect.center().y,
-                                ),
-                                5.0,
+                                knob_center,
+                                8.0,
+                                colors.surface,
+                            );
+                            painter.circle_stroke(
+                                knob_center,
+                                7.5,
+                                egui::Stroke::new(1.5, colors.accent),
+                            );
+                            painter.circle_filled(
+                                knob_center,
+                                4.5,
                                 colors.accent,
                             );
                         }
-                    } else if self.playing {
+                    } else if self.playing || self.loading {
                         let phase = (
-                            ui.ctx().input(|input| input.time) * 0.55
+                            ui.ctx().input(|input| input.time) * 0.65
                         )
                         .fract() as f32;
                         let segment_width =
-                            (track_rect.width() * 0.18).max(10.0);
+                            (track_rect.width() * 0.20).max(18.0);
                         let segment_left = track_rect.left()
-                            + (track_rect.width() - segment_width)
-                                * phase;
+                            + (track_rect.width() - segment_width) * phase;
                         let segment = egui::Rect::from_min_size(
                             egui::pos2(segment_left, track_rect.top()),
                             egui::vec2(segment_width, track_rect.height()),
                         );
-
-                        painter.rect_filled(
-                            segment,
-                            2.0,
-                            colors.accent,
-                        );
+                        painter.rect_filled(segment, 4.0, colors.accent);
                     }
 
-                    if response.hovered() && duration > 0.0 && self.loaded {
-                        ui.ctx().set_cursor_icon(
-                            egui::CursorIcon::PointingHand,
-                        );
-                        response.on_hover_text("Seek");
-                    } else if duration <= 0.0 {
-                        response.on_hover_text("Track duration unavailable");
+                    if response.hovered() {
+                        if duration > 0.0 && self.loaded {
+                            ui.ctx().set_cursor_icon(
+                                egui::CursorIcon::PointingHand,
+                            );
+                            let _ = response.on_hover_text(
+                                "Drag or click to seek",
+                            );
+                        } else if self.current.is_some() {
+                            let _ = response.on_hover_text(
+                                "Track duration unavailable",
+                            );
+                        }
                     }
 
                     let total_time = if duration > 0.0 {
@@ -1232,7 +1257,6 @@ impl Aurora {
                     } else {
                         "--:--".to_owned()
                     };
-
                     ui.label(
                         RichText::new(total_time)
                             .size(12.0)
@@ -1240,75 +1264,60 @@ impl Aurora {
                     );
                 });
 
-                ui.add_space(8.0);
+                ui.add_space(if compact { 4.0 } else { 8.0 });
 
                 ui.columns(3, |columns| {
                     columns[0].horizontal(|ui| {
+                        let artwork_size = if compact { 42.0 } else { 57.0 };
                         theme::artwork(
                             ui,
                             self.artwork.as_ref(),
-                            57.0,
+                            artwork_size,
                             colors,
                         );
 
                         ui.vertical(|ui| {
-                            ui.add_space(4.0);
-
+                            ui.add_space(3.0);
                             if let Some(index) = self.current {
-                                let track =
-                                    &self.state.tracks[index];
+                                let track = &self.state.tracks[index];
+                                let title_limit = if compact { 15 } else { 25 };
+                                let artist_limit = if compact { 17 } else { 28 };
 
                                 ui.label(
-                                    RichText::new(
-                                        shorten(
-                                            &track.title,
-                                            25,
-                                        ),
-                                    )
-                                    .size(15.0)
-                                    .strong(),
+                                    RichText::new(shorten(&track.title, title_limit))
+                                        .size(if compact { 13.0 } else { 15.0 })
+                                        .strong(),
                                 );
-
                                 ui.label(
-                                    RichText::new(
-                                        shorten(
-                                            &track.artist,
-                                            28,
-                                        ),
-                                    )
-                                    .size(12.0)
-                                    .color(colors.secondary),
+                                    RichText::new(shorten(&track.artist, artist_limit))
+                                        .size(12.0)
+                                        .color(colors.secondary),
                                 );
                             } else {
                                 ui.strong("Aurora Music");
-
-                                ui.label(
-                                    RichText::new(
-                                        "Select a song",
-                                    )
-                                    .color(colors.secondary),
-                                );
+                                if !compact {
+                                    ui.label(
+                                        RichText::new("Select a song")
+                                            .color(colors.secondary),
+                                    );
+                                }
                             }
                         });
                     });
 
                     columns[1].vertical_centered(|ui| {
                         ui.horizontal(|ui| {
-                            let padding = (
-                                ui.available_width()
-                                    - 292.0
-                            )
-                            .max(0.0)
+                            let controls_width = if compact { 138.0 } else { 292.0 };
+                            let padding = (ui.available_width() - controls_width)
+                                .max(0.0)
                                 / 2.0;
-
                             ui.add_space(padding);
 
-                            if ui
-                                .selectable_label(
+                            if !compact
+                                && ui.selectable_label(
                                     self.state.shuffle,
                                     "Shuffle",
-                                )
-                                .clicked()
+                                ).clicked()
                             {
                                 self.toggle_shuffle();
                             }
@@ -1327,13 +1336,7 @@ impl Aurora {
                             } else {
                                 TransportIcon::Play
                             };
-
-                            if theme::transport_button(
-                                ui,
-                                icon,
-                                true,
-                                colors,
-                            ) {
+                            if theme::transport_button(ui, icon, true, colors) {
                                 self.toggle_playback();
                             }
 
@@ -1346,74 +1349,47 @@ impl Aurora {
                                 self.next_track(false);
                             }
 
-                            let label = match self.state.repeat {
-                                RepeatMode::Off => "Repeat",
-                                RepeatMode::All => "All",
-                                RepeatMode::One => "One",
-                            };
-
-                            if ui
-                                .selectable_label(
-                                    self.state.repeat
-                                        != RepeatMode::Off,
+                            if !compact {
+                                let label = match self.state.repeat {
+                                    RepeatMode::Off => "Repeat",
+                                    RepeatMode::All => "All",
+                                    RepeatMode::One => "One",
+                                };
+                                if ui.selectable_label(
+                                    self.state.repeat != RepeatMode::Off,
                                     label,
-                                )
-                                .on_hover_text(
-                                    self.state.repeat.label(),
-                                )
-                                .clicked()
-                            {
-                                self.state.repeat =
-                                    self.state.repeat.next();
+                                ).on_hover_text(self.state.repeat.label()).clicked() {
+                                    self.state.repeat = self.state.repeat.next();
+                                }
                             }
                         });
                     });
 
                     columns[2].with_layout(
-                        egui::Layout::right_to_left(
-                            egui::Align::Center,
-                        ),
+                        egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                            let volume_percent = (
-                                self.effective_volume()
-                                    * 100.0
-                            )
-                            .round();
-
-                            ui.label(
-                                format!(
+                            if !compact {
+                                ui.label(format!(
                                     "{:.0}%",
-                                    volume_percent
-                                ),
-                            );
-
-                            let mut volume =
-                                self.state.volume;
-
-                            ui.spacing_mut()
-                                .slider_width = 110.0;
-
-                            if ui
-                                .add(
-                                    egui::Slider::new(
-                                        &mut volume,
-                                        0.0..=1.0,
-                                    )
-                                    .show_value(false),
-                                )
-                                .changed()
-                            {
-                                self.set_volume(volume);
+                                    (self.effective_volume() * 100.0).round(),
+                                ));
                             }
 
-                            let mute_label = if self.muted {
-                                "Unmute"
-                            } else {
-                                "Mute"
-                            };
-
-                            if ui.button(mute_label).clicked() {
+                            if theme::volume_button(ui, self.muted, colors) {
                                 self.toggle_mute();
+                            }
+
+                            let mut volume = self.state.volume;
+                            ui.spacing_mut().slider_width = if compact {
+                                70.0
+                            } else {
+                                110.0
+                            };
+                            if ui.add(
+                                egui::Slider::new(&mut volume, 0.0..=1.0)
+                                    .show_value(false),
+                            ).changed() {
+                                self.set_volume(volume);
                             }
                         },
                     );
@@ -1589,80 +1565,54 @@ impl Aurora {
 
         theme::heading(ui, title, colors);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let search_width = ui.available_width().min(250.0).max(140.0);
             let response = ui.add_sized(
-                [250.0, 36.0],
-                egui::TextEdit::singleline(
-                    &mut self.search,
-                )
-                .hint_text(
-                    "Search songs, artists, albums...",
-                ),
+                [search_width, 36.0],
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Search songs, artists, albums..."),
             );
 
             if response.changed() {
                 self.rebuild_visible();
             }
 
-            if !self.search.is_empty()
-                && ui.button("Clear").clicked()
-            {
+            if !self.search.is_empty() && ui.button("Clear").clicked() {
                 self.search.clear();
                 self.rebuild_visible();
             }
 
             let previous_sort = self.sort_mode;
-
-            egui::ComboBox::from_id_salt(
-                "music_sort",
-            )
-            .selected_text(
-                match self.sort_mode {
+            egui::ComboBox::from_id_salt("music_sort")
+                .selected_text(match self.sort_mode {
                     SortMode::Added => "Date Added",
                     SortMode::Title => "Title",
                     SortMode::Artist => "Artist",
                     SortMode::Album => "Album",
                     SortMode::Duration => "Duration",
-                },
-            )
-            .show_ui(ui, |ui| {
-                for (mode, label) in [
-                    (SortMode::Added, "Date Added"),
-                    (SortMode::Title, "Title"),
-                    (SortMode::Artist, "Artist"),
-                    (SortMode::Album, "Album"),
-                    (SortMode::Duration, "Duration"),
-                ] {
-                    ui.selectable_value(
-                        &mut self.sort_mode,
-                        mode,
-                        label,
-                    );
-                }
-            });
+                })
+                .show_ui(ui, |ui| {
+                    for (mode, label) in [
+                        (SortMode::Added, "Date Added"),
+                        (SortMode::Title, "Title"),
+                        (SortMode::Artist, "Artist"),
+                        (SortMode::Album, "Album"),
+                        (SortMode::Duration, "Duration"),
+                    ] {
+                        ui.selectable_value(&mut self.sort_mode, mode, label);
+                    }
+                });
 
             if previous_sort != self.sort_mode {
                 self.rebuild_visible();
             }
 
-            ui.with_layout(
-                egui::Layout::right_to_left(
-                    egui::Align::Center,
-                ),
-                |ui| {
-                    if theme::primary_button(
-                        ui,
-                        "Play All",
-                        colors,
-                    ) {
-                        self.play_all();
-                    }
-
-                    if ui.button("+ Add").clicked() {
-                        self.open_dialog(false, ctx);
-                    }
-                },
-            );
+            if ui.button("+ Add").clicked() {
+                self.open_dialog(false, ctx);
+            }
+            if theme::primary_button(ui, "Play All", colors) {
+                self.play_all();
+            }
         });
 
         ui.add_space(12.0);
@@ -1748,6 +1698,8 @@ impl Aurora {
 
         egui::ScrollArea::vertical()
             .id_salt("song_list")
+            .drag_to_scroll(true)
+            .animated(true)
             .auto_shrink([false, false])
             .show_rows(
                 ui,
@@ -1789,7 +1741,11 @@ impl Aurora {
                             background,
                         );
 
-                        let controls_width = 155.0;
+                        let controls_width = if width < 560.0 {
+                            132.0
+                        } else {
+                            150.0
+                        };
 
                         let content_rect = egui::Rect::from_min_max(
                             rect.min,
@@ -1959,33 +1915,12 @@ impl Aurora {
                                     .color(colors.secondary),
                                 );
 
-                                let favorite_label =
-                                    if track.favorite {
-                                        RichText::new("Fav")
-                                            .color(
-                                                Color32::from_rgb(
-                                                    235,
-                                                    80,
-                                                    125,
-                                                ),
-                                            )
-                                            .strong()
-                                    } else {
-                                        RichText::new("Fav")
-                                            .color(
-                                                colors.secondary,
-                                            )
-                                    };
-
-                                if ui
-                                    .button(favorite_label)
-                                    .on_hover_text(
-                                        "Toggle favorite",
-                                    )
-                                    .clicked()
-                                {
-                                    favorite_request =
-                                        Some(index);
+                                if theme::favorite_button(
+                                    ui,
+                                    track.favorite,
+                                    colors,
+                                ) {
+                                    favorite_request = Some(index);
                                 }
 
                                 if queue_mode {
@@ -2163,6 +2098,9 @@ impl Aurora {
         let track = self.state.tracks[index].clone();
 
         egui::ScrollArea::vertical()
+            .drag_to_scroll(true)
+            .animated(true)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(20.0);
@@ -2214,19 +2152,21 @@ impl Aurora {
 
                     ui.add_space(18.0);
 
-                    let label = if track.favorite {
-                        "Remove from Favorites"
-                    } else {
-                        "Add to Favorites"
-                    };
+                    ui.horizontal(|ui| {
+                        if theme::favorite_button(
+                            ui,
+                            track.favorite,
+                            colors,
+                        ) {
+                            self.toggle_favorite(index);
+                        }
 
-                    if theme::primary_button(
-                        ui,
-                        label,
-                        colors,
-                    ) {
-                        self.toggle_favorite(index);
-                    }
+                        ui.label(if track.favorite {
+                            "In Favorites"
+                        } else {
+                            "Add to Favorites"
+                        });
+                    });
                 });
             });
     }
@@ -2244,6 +2184,9 @@ impl Aurora {
         );
 
         egui::ScrollArea::vertical()
+            .drag_to_scroll(true)
+            .animated(true)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 theme::card(ui, colors, |ui| {
                     theme::section(
@@ -2574,6 +2517,12 @@ impl eframe::App for Aurora {
         ctx: &egui::Context,
         _frame: &mut eframe::Frame,
     ) {
+        if ctx.input(|input| input.raw_scroll_delta != egui::Vec2::ZERO) {
+            ctx.input_mut(|input| {
+                input.smooth_scroll_delta *= 1.35;
+            });
+        }
+
         self.process_events(ctx);
 
         self.keyboard(ctx);
@@ -2603,11 +2552,20 @@ impl eframe::App for Aurora {
 
         self.sidebar(ctx, colors);
 
+        let window_width = ctx.screen_rect().width();
+        let page_margin = if window_width < 700.0 {
+            12.0
+        } else if window_width < 900.0 {
+            18.0
+        } else {
+            24.0
+        };
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
                     .fill(colors.background)
-                    .inner_margin(24.0),
+                    .inner_margin(page_margin),
             )
             .show(ctx, |ui| {
                 if let Some(message) =
