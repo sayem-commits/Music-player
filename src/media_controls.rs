@@ -115,7 +115,7 @@ mod win {
         SystemMediaTransportControlsButtonPressedEventArgs,
         SystemMediaTransportControlsTimelineProperties,
     };
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Com::{
         COINIT_MULTITHREADED,
         CoInitializeEx,
@@ -304,11 +304,11 @@ mod win {
     }
 
     fn create_hidden_window() -> windows::core::Result<HWND> {
-        let instance = unsafe { GetModuleHandleW(None)? };
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
         let class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window_proc),
-            hInstance: instance.into(),
+            hInstance: instance,
             lpszClassName: w!("AuroraMusic.MediaControls"),
             ..Default::default()
         };
@@ -327,7 +327,7 @@ mod win {
                 0,
                 None,
                 None,
-                instance.into(),
+                instance,
                 None,
             )
         }
