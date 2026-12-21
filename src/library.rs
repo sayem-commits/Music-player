@@ -121,7 +121,25 @@ impl Default for SavedState {
 
 pub enum LibraryEvent {
     Tracks(Vec<Track>),
+    Warnings {
+        count: usize,
+        examples: Vec<String>,
+    },
     Finished,
+}
+
+const MAX_SCAN_WARNING_EXAMPLES: usize = 3;
+
+fn record_scan_warning(
+    count: &mut usize,
+    examples: &mut Vec<String>,
+    message: String,
+) {
+    *count = (*count).saturating_add(1);
+
+    if examples.len() < MAX_SCAN_WARNING_EXAMPLES {
+        examples.push(message);
+    }
 }
 
 pub struct LibraryScanner {
@@ -149,34 +167,69 @@ impl LibraryScanner {
 
         thread::spawn(move || {
             let mut known = existing;
-
             let mut batch = Vec::with_capacity(32);
+            let mut warning_count = 0;
+            let mut warning_examples = Vec::new();
 
             for root in paths {
-                for entry in WalkDir::new(root)
+                for result in WalkDir::new(root)
                     .follow_links(false)
                     .into_iter()
-                    .filter_map(Result::ok)
                 {
+                    let entry = match result {
+                        Ok(entry) => entry,
+                        Err(error) => {
+                            record_scan_warning(
+                                &mut warning_count,
+                                &mut warning_examples,
+                                error.to_string(),
+                            );
+                            continue;
+                        }
+                    };
+
                     if !entry.file_type().is_file() {
                         continue;
                     }
 
-                    let path = entry.path();
+                    let source_path = entry.path();
 
-                    if !is_audio(path) {
+                    if !is_audio(source_path) {
                         continue;
                     }
 
-                    let path = path
-                        .canonicalize()
-                        .unwrap_or_else(|_| path.to_path_buf());
+                    let path = match source_path.canonicalize() {
+                        Ok(path) => path,
+                        Err(error) => {
+                            record_scan_warning(
+                                &mut warning_count,
+                                &mut warning_examples,
+                                format!(
+                                    "{}: {}",
+                                    source_path.display(),
+                                    error
+                                ),
+                            );
+                            source_path.to_path_buf()
+                        }
+                    };
 
                     if !known.insert(path.clone()) {
                         continue;
                     }
 
-                    batch.push(read_track(&path));
+                    let (track, metadata_warning) =
+                        read_track_with_warning(&path);
+
+                    if let Some(warning) = metadata_warning {
+                        record_scan_warning(
+                            &mut warning_count,
+                            &mut warning_examples,
+                            warning,
+                        );
+                    }
+
+                    batch.push(track);
 
                     if batch.len() >= 32 {
                         let tracks = std::mem::replace(
@@ -199,6 +252,15 @@ impl LibraryScanner {
             if !batch.is_empty() {
                 let _ = sender.send(
                     LibraryEvent::Tracks(batch),
+                );
+            }
+
+            if warning_count > 0 {
+                let _ = sender.send(
+                    LibraryEvent::Warnings {
+                        count: warning_count,
+                        examples: warning_examples,
+                    },
                 );
             }
 
@@ -225,6 +287,12 @@ pub fn is_audio(path: &Path) -> bool {
 }
 
 pub fn read_track(path: &Path) -> Track {
+    read_track_with_warning(path).0
+}
+
+fn read_track_with_warning(
+    path: &Path,
+) -> (Track, Option<String>) {
     let filename = path
         .file_stem()
         .and_then(|name| name.to_str())
@@ -247,15 +315,35 @@ pub fn read_track(path: &Path) -> Track {
         favorite: false,
     };
 
-    let Ok(probe) = Probe::open(path) else {
-        return track;
+    let probe = match Probe::open(path) {
+        Ok(probe) => probe,
+        Err(error) => {
+            return (
+                track,
+                Some(format!(
+                    "Could not read metadata from {}: {}",
+                    path.display(),
+                    error
+                )),
+            );
+        }
     };
 
     let options = ParseOptions::new()
         .read_cover_art(false);
 
-    let Ok(file) = probe.options(options).read() else {
-        return track;
+    let file = match probe.options(options).read() {
+        Ok(file) => file,
+        Err(error) => {
+            return (
+                track,
+                Some(format!(
+                    "Could not parse metadata from {}: {}",
+                    path.display(),
+                    error
+                )),
+            );
+        }
     };
 
     track.duration = file.properties()
@@ -285,7 +373,7 @@ pub fn read_track(path: &Path) -> Track {
         }
     }
 
-    track
+    (track, None)
 }
 
 pub struct ArtworkLoader {
@@ -439,5 +527,41 @@ mod tests {
         assert!(RepeatMode::Off.next() == RepeatMode::All);
         assert!(RepeatMode::All.next() == RepeatMode::One);
         assert!(RepeatMode::One.next() == RepeatMode::Off);
+    }
+
+    #[test]
+    fn scan_warning_examples_are_bounded_but_counted() {
+        let mut count = 0;
+        let mut examples = Vec::new();
+
+        for index in 0..5 {
+            record_scan_warning(
+                &mut count,
+                &mut examples,
+                format!("problem {index}"),
+            );
+        }
+
+        assert_eq!(count, 5);
+        assert_eq!(examples.len(), MAX_SCAN_WARNING_EXAMPLES);
+    }
+
+    #[test]
+    fn missing_track_metadata_returns_a_diagnostic() {
+        let path = std::env::temp_dir().join(format!(
+            "aurora-missing-track-{}.mp3",
+            std::process::id()
+        ));
+
+        let (track, warning) = read_track_with_warning(&path);
+
+        let expected_title = path
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        assert_eq!(track.title, expected_title);
+        assert!(warning.is_some());
     }
 }

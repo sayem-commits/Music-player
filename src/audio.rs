@@ -62,7 +62,10 @@ pub enum AudioEvent {
         message: String,
     },
 
-    DeviceError(String),
+    DeviceError {
+        id: u64,
+        message: String,
+    },
 }
 
 pub struct AudioEngine {
@@ -108,22 +111,10 @@ fn audio_worker(
     events: Sender<AudioEvent>,
     ctx: eframe::egui::Context,
 ) {
-    let stream = match OutputStreamBuilder::open_default_stream() {
-        Ok(stream) => stream,
-
-        Err(error) => {
-            let _ = events.send(
-                AudioEvent::DeviceError(format!(
-                    "Unable to open audio device: {}",
-                    error
-                )),
-            );
-
-            ctx.request_repaint();
-            return;
-        }
-    };
-
+    // Open the output device lazily when playback is requested. Keep the
+    // worker alive after an initialization failure so a later Play command
+    // can retry if the device becomes available.
+    let mut stream = None;
     let mut sink: Option<Sink> = None;
 
     let mut current_id = 0_u64;
@@ -209,8 +200,35 @@ fn audio_worker(
                         .map(|time| time.as_secs_f64())
                         .unwrap_or(0.0);
 
+                    if stream.is_none() {
+                        match OutputStreamBuilder::open_default_stream() {
+                            Ok(output_stream) => {
+                                stream = Some(output_stream);
+                            }
+
+                            Err(error) => {
+                                let _ = events.send(
+                                    AudioEvent::DeviceError {
+                                        id,
+                                        message: format!(
+                                            "Unable to open audio device: {}",
+                                            error
+                                        ),
+                                    },
+                                );
+
+                                ctx.request_repaint();
+                                continue;
+                            }
+                        }
+                    }
+
+                    let Some(output_stream) = stream.as_ref() else {
+                        continue;
+                    };
+
                     let player = Sink::connect_new(
-                        stream.mixer(),
+                        output_stream.mixer(),
                     );
 
                     player.set_volume(
