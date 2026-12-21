@@ -25,6 +25,7 @@ use library::{
 };
 
 use theme::{
+    ModeIcon,
     NavIcon,
     Palette,
     TransportIcon,
@@ -50,6 +51,8 @@ use std::sync::mpsc::{
 use std::time::Duration;
 
 const APP_NAME: &str = "Aurora Music";
+const DEVELOPER_NAME: &str = "SAYEM";
+const DEVELOPER_GITHUB: &str = "https://github.com/sayem-commits";
 
 const STORAGE_KEY: &str = "aurora_music_state";
 
@@ -1307,19 +1310,27 @@ impl Aurora {
 
                     columns[1].vertical_centered(|ui| {
                         ui.horizontal(|ui| {
-                            let controls_width = if compact { 138.0 } else { 292.0 };
+                            let controls_width = if compact { 138.0 } else { 244.0 };
                             let padding = (ui.available_width() - controls_width)
                                 .max(0.0)
                                 / 2.0;
                             ui.add_space(padding);
 
-                            if !compact
-                                && ui.selectable_label(
+                            if !compact {
+                                let tooltip = if self.state.shuffle {
+                                    "Shuffle on"
+                                } else {
+                                    "Shuffle off"
+                                };
+                                if theme::mode_button(
+                                    ui,
+                                    ModeIcon::Shuffle,
                                     self.state.shuffle,
-                                    "Shuffle",
-                                ).clicked()
-                            {
-                                self.toggle_shuffle();
+                                    tooltip,
+                                    colors,
+                                ) {
+                                    self.toggle_shuffle();
+                                }
                             }
 
                             if theme::transport_button(
@@ -1350,15 +1361,22 @@ impl Aurora {
                             }
 
                             if !compact {
-                                let label = match self.state.repeat {
-                                    RepeatMode::Off => "Repeat",
-                                    RepeatMode::All => "All",
-                                    RepeatMode::One => "One",
+                                let repeat_icon = if self.state.repeat == RepeatMode::One {
+                                    ModeIcon::RepeatOne
+                                } else {
+                                    ModeIcon::Repeat
                                 };
-                                if ui.selectable_label(
+                                let tooltip = format!(
+                                    "Repeat {} — click to change",
+                                    self.state.repeat.label(),
+                                );
+                                if theme::mode_button(
+                                    ui,
+                                    repeat_icon,
                                     self.state.repeat != RepeatMode::Off,
-                                    label,
-                                ).on_hover_text(self.state.repeat.label()).clicked() {
+                                    &tooltip,
+                                    colors,
+                                ) {
                                     self.state.repeat = self.state.repeat.next();
                                 }
                             }
@@ -1380,15 +1398,13 @@ impl Aurora {
                             }
 
                             let mut volume = self.state.volume;
-                            ui.spacing_mut().slider_width = if compact {
-                                70.0
-                            } else {
-                                110.0
-                            };
-                            if ui.add(
-                                egui::Slider::new(&mut volume, 0.0..=1.0)
-                                    .show_value(false),
-                            ).changed() {
+                            let width = if compact { 70.0 } else { 110.0 };
+                            if theme::volume_progress_slider(
+                                ui,
+                                &mut volume,
+                                width,
+                                colors,
+                            ) {
                                 self.set_volume(volume);
                             }
                         },
@@ -2266,41 +2282,51 @@ impl Aurora {
                         colors,
                     );
 
-                    let mut shuffle =
-                        self.state.shuffle;
+                    ui.horizontal(|ui| {
+                        let tooltip = if self.state.shuffle {
+                            "Turn shuffle off"
+                        } else {
+                            "Turn shuffle on"
+                        };
+                        if theme::mode_button(
+                            ui,
+                            ModeIcon::Shuffle,
+                            self.state.shuffle,
+                            tooltip,
+                            colors,
+                        ) {
+                            self.toggle_shuffle();
+                        }
+                        ui.label(if self.state.shuffle {
+                            "Shuffle is on"
+                        } else {
+                            "Shuffle is off"
+                        });
+                    });
 
-                    if ui
-                        .checkbox(
-                            &mut shuffle,
-                            "Shuffle playback",
-                        )
-                        .changed()
-                    {
-                        self.toggle_shuffle();
-                    }
-
-                    ui.add_space(12.0);
+                    ui.add_space(8.0);
 
                     ui.horizontal(|ui| {
-                        ui.label("Repeat mode");
-
-                        ui.selectable_value(
-                            &mut self.state.repeat,
-                            RepeatMode::Off,
-                            "Off",
+                        let repeat_icon = if self.state.repeat == RepeatMode::One {
+                            ModeIcon::RepeatOne
+                        } else {
+                            ModeIcon::Repeat
+                        };
+                        let current_repeat = self.state.repeat.label();
+                        let tooltip = format!(
+                            "Repeat {} — click to change",
+                            current_repeat,
                         );
-
-                        ui.selectable_value(
-                            &mut self.state.repeat,
-                            RepeatMode::All,
-                            "All",
-                        );
-
-                        ui.selectable_value(
-                            &mut self.state.repeat,
-                            RepeatMode::One,
-                            "One",
-                        );
+                        if theme::mode_button(
+                            ui,
+                            repeat_icon,
+                            self.state.repeat != RepeatMode::Off,
+                            &tooltip,
+                            colors,
+                        ) {
+                            self.state.repeat = self.state.repeat.next();
+                        }
+                        ui.label(format!("Repeat: {}", current_repeat));
                     });
 
                     ui.add_space(12.0);
@@ -2308,21 +2334,18 @@ impl Aurora {
                     ui.horizontal(|ui| {
                         ui.label("Volume");
 
-                        let mut value =
-                            self.state.volume * 100.0;
-
-                        if ui
-                            .add(
-                                egui::Slider::new(
-                                    &mut value,
-                                    0.0..=100.0,
-                                )
-                                .suffix("%"),
-                            )
-                            .changed()
-                        {
-                            self.set_volume(value / 100.0);
+                        let mut value = self.state.volume;
+                        let width = (ui.available_width() - 50.0)
+                            .clamp(36.0, 220.0);
+                        if theme::volume_progress_slider(
+                            ui,
+                            &mut value,
+                            width,
+                            colors,
+                        ) {
+                            self.set_volume(value);
                         }
+                        ui.label(format!("{:.0}%", value * 100.0));
                     });
                 });
 
@@ -2481,6 +2504,11 @@ impl Aurora {
                     ui.strong("Aurora Music");
 
                     ui.label("Version 1.0.0");
+
+                    ui.horizontal(|ui| {
+                        ui.label("Developed by");
+                        ui.hyperlink_to(DEVELOPER_NAME, DEVELOPER_GITHUB);
+                    });
 
                     ui.label("Language: Rust");
 
