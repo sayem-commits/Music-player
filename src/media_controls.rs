@@ -201,7 +201,7 @@ mod win {
             let hwnd = HWND(hwnd as _);
             // SAFETY: the message is posted to the hidden window owned by this module.
             unsafe {
-                let _ = PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(hwnd, message, WPARAM(0), LPARAM(0));
             }
         }
     }
