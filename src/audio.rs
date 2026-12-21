@@ -1,5 +1,6 @@
 use rodio::{
     Decoder,
+    OutputStream,
     OutputStreamBuilder,
     Sink,
     Source,
@@ -17,6 +18,24 @@ use std::sync::mpsc::{
 
 use std::thread;
 use std::time::Duration;
+
+const POSITION_UPDATE_INTERVAL: Duration = Duration::from_millis(50);
+const STABILITY_BUFFER_FRAMES: u32 = 4096;
+
+fn open_audio_stream() -> Result<OutputStream, rodio::StreamError> {
+    // Music playback favors stable buffering over ultra-low latency. If the
+    // device rejects this size, let Rodio retry supported configurations.
+    let buffered = OutputStreamBuilder::from_default_device()
+        .and_then(|builder| {
+            builder
+                .with_buffer_size(rodio::cpal::BufferSize::Fixed(
+                    STABILITY_BUFFER_FRAMES,
+                ))
+                .open_stream_or_fallback()
+        });
+
+    buffered.or_else(|_| OutputStreamBuilder::open_default_stream())
+}
 
 pub enum AudioCommand {
     Play {
@@ -125,9 +144,7 @@ fn audio_worker(
             .is_some_and(|player| !player.is_paused());
 
         let command = if active {
-            match commands.recv_timeout(
-                Duration::from_millis(250),
-            ) {
+            match commands.recv_timeout(POSITION_UPDATE_INTERVAL) {
                 Ok(command) => Some(command),
 
                 Err(RecvTimeoutError::Timeout) => None,
@@ -201,7 +218,7 @@ fn audio_worker(
                         .unwrap_or(0.0);
 
                     if stream.is_none() {
-                        match OutputStreamBuilder::open_default_stream() {
+                        match open_audio_stream() {
                             Ok(output_stream) => {
                                 stream = Some(output_stream);
                             }

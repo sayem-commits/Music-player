@@ -8,7 +8,7 @@ Aurora Music is a native desktop music player written in Rust, using egui for it
 - Search and sort the library, mark favorites, and manage a playback queue.
 - Shuffle, repeat, seek, and adjust volume.
 - Dark/light themes, accent colors, compact lists, and optional artwork.
-- A dark aurora-and-vinyl application icon for the window and Windows executable.
+- A rounded, dark-themed music-note icon for the window and Windows executable.
 - Keyboard shortcuts are listed in **Settings → Keyboard Shortcuts**.
 
 The file picker and scanner use the extension list in `src/library.rs`. A file must also contain a codec the bundled audio decoder can read; a matching extension alone does not guarantee playback.
