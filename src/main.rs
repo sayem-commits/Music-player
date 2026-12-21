@@ -164,6 +164,17 @@ fn previous_queue_position(
     }
 }
 
+fn progress_fraction(position: f64, duration: f64) -> Option<f32> {
+    if !position.is_finite()
+        || !duration.is_finite()
+        || duration <= 0.0
+    {
+        return None;
+    }
+
+    Some((position / duration).clamp(0.0, 1.0) as f32)
+}
+
 struct Aurora {
     state: SavedState,
 
@@ -194,6 +205,8 @@ struct Aurora {
     playback_id: u64,
 
     playing: bool,
+
+    loading: bool,
 
     loaded: bool,
 
@@ -287,6 +300,8 @@ impl Aurora {
 
             playing: false,
 
+            loading: false,
+
             loaded: false,
 
             position: 0.0,
@@ -364,6 +379,7 @@ impl Aurora {
         self.duration = duration;
 
         self.playing = false;
+        self.loading = true;
         self.loaded = false;
 
         self.seek_preview = None;
@@ -440,7 +456,7 @@ impl Aurora {
     }
 
     fn toggle_playback(&mut self) {
-        if self.loaded {
+        if self.loaded || self.loading {
             self.audio.send(
                 AudioCommand::Toggle,
             );
@@ -497,6 +513,7 @@ impl Aurora {
             automatic,
         ) else {
             self.playing = false;
+            self.loading = false;
             self.loaded = false;
             self.position = 0.0;
 
@@ -728,6 +745,7 @@ impl Aurora {
                     duration,
                 } if id == self.playback_id => {
                     self.playing = true;
+                    self.loading = false;
                     self.loaded = true;
 
                     if duration > 0.0 {
@@ -753,6 +771,7 @@ impl Aurora {
                     id,
                 } if id == self.playback_id => {
                     self.playing = false;
+                    self.loading = false;
                     self.loaded = false;
 
                     self.next_track(true);
@@ -765,6 +784,7 @@ impl Aurora {
                     self.error = Some(message);
 
                     self.playing = false;
+                    self.loading = false;
                     self.loaded = false;
                 }
 
@@ -782,6 +802,7 @@ impl Aurora {
                     self.error = Some(message);
 
                     self.playing = false;
+                    self.loading = false;
                     self.loaded = false;
                 }
 
@@ -1080,61 +1101,142 @@ impl Aurora {
                     ),
             )
             .show(ctx, |ui| {
-                let duration = self.duration;
-
+                let duration = self.duration.max(0.0);
                 let mut value = self.seek_preview
-                    .unwrap_or(self.position);
+                    .unwrap_or(self.position)
+                    .max(0.0);
+
+                if duration > 0.0 {
+                    value = value.min(duration);
+                }
 
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(
-                            format_time(value),
-                        )
-                        .size(12.0)
-                        .color(colors.secondary),
+                        RichText::new(format_time(value))
+                            .size(12.0)
+                            .color(colors.secondary),
                     );
 
                     let width = (
-                        ui.available_width() - 65.0
+                        ui.available_width() - 82.0
                     )
-                    .max(30.0);
+                    .max(60.0);
 
-                    let response = ui
-                        .add_enabled_ui(
-                            duration > 0.0,
-                            |ui| {
-                                ui.spacing_mut()
-                                    .slider_width = width;
+                    let (bar_rect, response) = ui.allocate_exact_size(
+                        egui::vec2(width, 20.0),
+                        egui::Sense::click_and_drag(),
+                    );
 
-                                ui.add(
-                                    egui::Slider::new(
-                                        &mut value,
-                                        0.0..=duration.max(1.0),
-                                    )
-                                    .show_value(false),
-                                )
-                            },
-                        )
-                        .inner;
+                    let track_rect = egui::Rect::from_min_max(
+                        egui::pos2(bar_rect.left(), bar_rect.center().y - 2.0),
+                        egui::pos2(bar_rect.right(), bar_rect.center().y + 2.0),
+                    );
 
-                    if response.dragged() {
-                        self.seek_preview = Some(value);
-                    }
-
-                    if response.drag_stopped()
-                        || response.clicked()
+                    if duration > 0.0
+                        && self.loaded
+                        && (response.dragged()
+                            || response.drag_stopped()
+                            || response.clicked())
                     {
-                        self.seek_preview = None;
+                        if let Some(pointer) = response.interact_pointer_pos() {
+                            let fraction = (
+                                (pointer.x - track_rect.left())
+                                    / track_rect.width().max(1.0)
+                            )
+                            .clamp(0.0, 1.0);
 
-                        self.seek(value);
+                            value = f64::from(fraction) * duration;
+                        }
+
+                        if response.dragged() {
+                            self.seek_preview = Some(value);
+                        }
+
+                        if response.drag_stopped() || response.clicked() {
+                            self.seek_preview = None;
+                            self.seek(value);
+                        }
                     }
+
+                    let painter = ui.painter();
+                    painter.rect_filled(
+                        track_rect,
+                        2.0,
+                        colors.border,
+                    );
+
+                    if let Some(progress) =
+                        progress_fraction(value, duration)
+                    {
+                        if progress > 0.0 {
+                            let fill_rect = egui::Rect::from_min_max(
+                                track_rect.min,
+                                egui::pos2(
+                                    track_rect.left()
+                                        + track_rect.width() * progress,
+                                    track_rect.bottom(),
+                                ),
+                            );
+
+                            painter.rect_filled(
+                                fill_rect,
+                                2.0,
+                                colors.accent,
+                            );
+                        }
+
+                        if self.current.is_some() {
+                            painter.circle_filled(
+                                egui::pos2(
+                                    track_rect.left()
+                                        + track_rect.width() * progress,
+                                    track_rect.center().y,
+                                ),
+                                5.0,
+                                colors.accent,
+                            );
+                        }
+                    } else if self.playing {
+                        let phase = (
+                            ui.ctx().input(|input| input.time) * 0.55
+                        )
+                        .fract() as f32;
+                        let segment_width =
+                            (track_rect.width() * 0.18).max(10.0);
+                        let segment_left = track_rect.left()
+                            + (track_rect.width() - segment_width)
+                                * phase;
+                        let segment = egui::Rect::from_min_size(
+                            egui::pos2(segment_left, track_rect.top()),
+                            egui::vec2(segment_width, track_rect.height()),
+                        );
+
+                        painter.rect_filled(
+                            segment,
+                            2.0,
+                            colors.accent,
+                        );
+                    }
+
+                    if response.hovered() && duration > 0.0 && self.loaded {
+                        ui.ctx().set_cursor_icon(
+                            egui::CursorIcon::PointingHand,
+                        );
+                        response.on_hover_text("Seek");
+                    } else if duration <= 0.0 {
+                        response.on_hover_text("Track duration unavailable");
+                    }
+
+                    let total_time = if duration > 0.0 {
+                        format_time(duration)
+                    } else {
+                        "--:--".to_owned()
+                    };
 
                     ui.label(
-                        RichText::new(
-                            format_time(duration),
-                        )
-                        .size(12.0)
-                        .color(colors.secondary),
+                        RichText::new(total_time)
+                            .size(12.0)
+                            .color(colors.secondary),
                     );
                 });
 
@@ -1220,7 +1322,7 @@ impl Aurora {
                                 self.previous_track();
                             }
 
-                            let icon = if self.playing {
+                            let icon = if self.playing || self.loading {
                                 TransportIcon::Pause
                             } else {
                                 TransportIcon::Play
@@ -1376,7 +1478,7 @@ impl Aurora {
 
                         if theme::primary_button(
                             ui,
-                            if self.playing {
+                            if self.playing || self.loading {
                                 "Pause"
                             } else {
                                 "Play"
@@ -2358,6 +2460,7 @@ impl Aurora {
                                     self.queue_position = None;
 
                                     self.playing = false;
+                                    self.loading = false;
                                     self.loaded = false;
 
                                     self.position = 0.0;
@@ -2626,5 +2729,15 @@ mod tests {
         assert_eq!(previous_queue_position(Some(2), 3), Some(1));
         assert_eq!(previous_queue_position(Some(0), 3), Some(2));
         assert_eq!(previous_queue_position(None, 0), None);
+    }
+
+    #[test]
+    fn progress_fraction_clamps_and_ignores_unknown_duration() {
+        assert_eq!(progress_fraction(25.0, 100.0), Some(0.25));
+        assert_eq!(progress_fraction(-1.0, 100.0), Some(0.0));
+        assert_eq!(progress_fraction(120.0, 100.0), Some(1.0));
+        assert_eq!(progress_fraction(10.0, 0.0), None);
+        assert_eq!(progress_fraction(f64::NAN, 20.0), None);
+        assert_eq!(progress_fraction(10.0, f64::INFINITY), None);
     }
 }
