@@ -84,8 +84,10 @@ pub fn apply(
     ctx: &egui::Context,
     dark: bool,
     accent: usize,
+    text_scale: f32,
 ) {
     let colors = Palette::new(dark, accent);
+    ctx.set_zoom_factor(text_scale.clamp(0.85, 1.2));
 
     let mut visuals = if dark {
         egui::Visuals::dark()
@@ -429,12 +431,10 @@ pub fn nav_button(
     icon: NavIcon,
     title: &str,
     selected: bool,
-    compact: bool,
     colors: Palette,
 ) -> bool {
-    let height = if compact { 44.0 } else { 42.0 };
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
+        egui::vec2(ui.available_width(), 44.0),
         Sense::click(),
     );
 
@@ -447,12 +447,12 @@ pub fn nav_button(
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, 10.0, background);
+    painter.rect_filled(rect, 12.0, background);
 
-    if selected && !compact {
+    if selected {
         let indicator = Rect::from_center_size(
-            Pos2::new(rect.left() + 3.0, rect.center().y),
-            egui::vec2(3.0, 20.0),
+            Pos2::new(rect.left() + 2.5, rect.center().y),
+            egui::vec2(3.0, 18.0),
         );
         painter.rect_filled(indicator, 2.0, colors.accent);
     }
@@ -462,32 +462,92 @@ pub fn nav_button(
     } else {
         colors.secondary
     };
-    let icon_center = if compact {
-        rect.center()
-    } else {
-        Pos2::new(rect.left() + 22.0, rect.center().y)
-    };
-    paint_nav_icon(painter, icon, icon_center, icon_color);
-
-    if !compact {
-        painter.text(
-            Pos2::new(rect.left() + 44.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(14.5),
-            if selected { colors.text } else { colors.secondary },
-        );
-    }
+    paint_nav_icon(painter, icon, rect.center(), icon_color);
 
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
     let clicked = response.clicked();
-    if compact {
-        let _ = response.on_hover_text(title);
+    let _ = response.on_hover_text(title);
+    clicked
+}
+
+pub fn search_button(
+    ui: &mut egui::Ui,
+    active: bool,
+    colors: Palette,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(38.0, 36.0),
+        Sense::click(),
+    );
+    let center = rect.center();
+    let color = if active { colors.accent } else { colors.secondary };
+    let background = if active || response.hovered() {
+        colors.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+
+    ui.painter().rect_filled(rect, 10.0, background);
+    ui.painter().circle_stroke(
+        center + egui::vec2(-2.0, -2.0),
+        5.5,
+        Stroke::new(1.8, color),
+    );
+    ui.painter().line_segment(
+        [
+            center + egui::vec2(2.0, 2.0),
+            center + egui::vec2(7.0, 7.0),
+        ],
+        Stroke::new(1.8, color),
+    );
+
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
+    let clicked = response.clicked();
+    let _ = response.on_hover_text(if active {
+        "Search is open"
+    } else {
+        "Search songs, artists, or albums"
+    });
+    clicked
+}
+
+pub fn clear_search_button(
+    ui: &mut egui::Ui,
+    colors: Palette,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(32.0, 36.0),
+        Sense::click(),
+    );
+    let center = rect.center();
+    let color = if response.hovered() { colors.text } else { colors.secondary };
+
+    ui.painter().rect_filled(
+        rect,
+        9.0,
+        if response.hovered() { colors.hover } else { Color32::TRANSPARENT },
+    );
+    ui.painter().line_segment(
+        [center + egui::vec2(-4.0, -4.0), center + egui::vec2(4.0, 4.0)],
+        Stroke::new(1.8, color),
+    );
+    ui.painter().line_segment(
+        [center + egui::vec2(4.0, -4.0), center + egui::vec2(-4.0, 4.0)],
+        Stroke::new(1.8, color),
+    );
+
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let clicked = response.clicked();
+    let _ = response.on_hover_text("Clear search and close");
     clicked
 }
 

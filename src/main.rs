@@ -5,6 +5,7 @@
 
 mod audio;
 mod library;
+mod media_controls;
 mod theme;
 
 use audio::{
@@ -21,7 +22,15 @@ use library::{
     LibraryScanner,
     RepeatMode,
     SavedState,
+    TextSize,
     AUDIO_EXTENSIONS,
+};
+
+use media_controls::{
+    MediaAction,
+    MediaControls,
+    MediaSnapshot,
+    MediaStatus,
 };
 
 use theme::{
@@ -48,7 +57,7 @@ use std::sync::mpsc::{
     Sender,
 };
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const APP_NAME: &str = "Aurora Music";
 const DEVELOPER_NAME: &str = "SAYEM";
@@ -184,6 +193,8 @@ struct Aurora {
 
     audio: AudioEngine,
 
+    media_controls: MediaControls,
+
     scanner: LibraryScanner,
 
     artwork_loader: ArtworkLoader,
@@ -195,6 +206,8 @@ struct Aurora {
     sort_mode: SortMode,
 
     search: String,
+
+    search_open: bool,
 
     visible: Vec<usize>,
 
@@ -233,6 +246,12 @@ struct Aurora {
     error: Option<String>,
 
     confirm_clear: bool,
+
+    sleep_duration_minutes: u16,
+
+    sleep_deadline: Option<Instant>,
+
+    sleep_timer_expired: bool,
 }
 
 impl Aurora {
@@ -259,6 +278,7 @@ impl Aurora {
             &cc.egui_ctx,
             state.dark_mode,
             state.accent,
+            state.text_size.scale(),
         );
 
         let (dialog_sender, dialog_receiver) =
@@ -276,6 +296,10 @@ impl Aurora {
                 cc.egui_ctx.clone(),
             ),
 
+            media_controls: MediaControls::new(
+                cc.egui_ctx.clone(),
+            ),
+
             scanner: LibraryScanner::new(),
 
             artwork_loader: ArtworkLoader::new(
@@ -289,6 +313,8 @@ impl Aurora {
             sort_mode: SortMode::Added,
 
             search: String::new(),
+
+            search_open: false,
 
             visible,
 
@@ -327,7 +353,49 @@ impl Aurora {
             error: None,
 
             confirm_clear: false,
+
+            sleep_duration_minutes: 30,
+
+            sleep_deadline: None,
+
+            sleep_timer_expired: false,
         }
+    }
+
+    fn update_sleep_timer(&mut self, ctx: &egui::Context) {
+        let Some(deadline) = self.sleep_deadline else {
+            return;
+        };
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            self.sleep_deadline = None;
+            self.sleep_timer_expired = true;
+
+            if self.loaded && self.playing {
+                self.audio.send(AudioCommand::Toggle);
+            } else if self.loading {
+                self.audio.send(AudioCommand::Stop);
+                self.loading = false;
+                self.loaded = false;
+                self.playing = false;
+            }
+        } else {
+            ctx.request_repaint_after(remaining.min(Duration::from_secs(1)));
+        }
+    }
+
+    fn start_sleep_timer(&mut self) {
+        let duration = Duration::from_secs(
+            u64::from(self.sleep_duration_minutes) * 60,
+        );
+        self.sleep_deadline = Some(Instant::now() + duration);
+        self.sleep_timer_expired = false;
+    }
+
+    fn cancel_sleep_timer(&mut self) {
+        self.sleep_deadline = None;
+        self.sleep_timer_expired = false;
     }
 
     fn effective_volume(&self) -> f32 {
@@ -475,6 +543,73 @@ impl Aurora {
         }
     }
 
+    fn media_play(&mut self) {
+        if self.loaded {
+            if !self.playing {
+                self.audio.send(AudioCommand::Toggle);
+            }
+        } else if self.loading {
+            return;
+        } else if let Some(index) = self.current {
+            self.play_index(index);
+        } else if let Some(index) = self.queue.first().copied() {
+            self.queue_position = Some(0);
+            self.play_index(index);
+        } else {
+            self.play_all();
+        }
+    }
+
+    fn media_pause(&mut self) {
+        if self.playing || self.loading {
+            self.audio.send(AudioCommand::Toggle);
+        }
+    }
+
+    fn sync_media_controls(&mut self) {
+        while let Some(action) = self.media_controls.receive() {
+            match action {
+                MediaAction::Play => self.media_play(),
+                MediaAction::Pause => self.media_pause(),
+                MediaAction::Next => self.next_track(false),
+                MediaAction::Previous => self.previous_track(),
+                MediaAction::Seek(position) => self.seek(position),
+            }
+        }
+
+        let snapshot = if let Some(index) = self.current {
+            let track = &self.state.tracks[index];
+            let status = if self.loading {
+                MediaStatus::Changing
+            } else if self.playing {
+                MediaStatus::Playing
+            } else if self.loaded {
+                MediaStatus::Paused
+            } else {
+                MediaStatus::Stopped
+            };
+
+            MediaSnapshot {
+                title: Some(track.title.clone()),
+                artist: track.artist.clone(),
+                album: track.album.clone(),
+                status,
+                position: self.position,
+                duration: if self.duration > 0.0 {
+                    self.duration
+                } else {
+                    track.duration
+                },
+                can_next: !self.queue.is_empty(),
+                can_previous: !self.queue.is_empty(),
+            }
+        } else {
+            MediaSnapshot::default()
+        };
+
+        self.media_controls.update(snapshot);
+    }
+
     fn seek(&mut self, seconds: f64) {
         if self.duration <= 0.0 || !self.loaded {
             return;
@@ -535,6 +670,10 @@ impl Aurora {
             return;
         }
 
+        self.skip_to_previous_track();
+    }
+
+    fn skip_to_previous_track(&mut self) {
         if self.queue.is_empty() {
             return;
         }
@@ -547,7 +686,6 @@ impl Aurora {
         };
 
         self.queue_position = Some(position);
-
         self.play_index(self.queue[position]);
     }
 
@@ -670,6 +808,7 @@ impl Aurora {
         self.page = page;
 
         self.search.clear();
+        self.search_open = false;
 
         self.rebuild_visible();
     }
@@ -778,7 +917,9 @@ impl Aurora {
                     self.loading = false;
                     self.loaded = false;
 
-                    self.next_track(true);
+                    if self.state.auto_advance {
+                        self.next_track(true);
+                    }
                 }
 
                 AudioEvent::Error {
@@ -897,13 +1038,21 @@ impl Aurora {
         if ctx.input(|i| {
             i.key_pressed(egui::Key::ArrowRight)
         }) {
-            self.seek(self.position + 5.0);
+            if ctx.input(|i| i.modifiers.ctrl) {
+                self.seek(self.position + 5.0);
+            } else {
+                self.next_track(false);
+            }
         }
 
         if ctx.input(|i| {
             i.key_pressed(egui::Key::ArrowLeft)
         }) {
-            self.seek(self.position - 5.0);
+            if ctx.input(|i| i.modifiers.ctrl) {
+                self.seek(self.position - 5.0);
+            } else {
+                self.skip_to_previous_track();
+            }
         }
 
         if ctx.input(|i| {
@@ -937,7 +1086,7 @@ impl Aurora {
         if ctx.input(|i| {
             i.key_pressed(egui::Key::P)
         }) {
-            self.previous_track();
+            self.skip_to_previous_track();
         }
 
         if ctx.input(|i| {
@@ -966,9 +1115,8 @@ impl Aurora {
         ctx: &egui::Context,
         colors: Palette,
     ) {
-        let compact = ctx.screen_rect().width() < 860.0;
-        let width = if compact { 72.0 } else { 216.0 };
-        let margin = if compact { 9.0 } else { 15.0 };
+        let width = 78.0;
+        let margin = 8.0;
 
         egui::SidePanel::left("navigation")
             .exact_width(width)
@@ -981,51 +1129,16 @@ impl Aurora {
             .show(ctx, |ui| {
                 ui.add_space(10.0);
 
-                if compact {
-                    ui.vertical_centered(|ui| {
-                        theme::artwork(
-                            ui,
-                            None,
-                            40.0,
-                            colors,
-                        );
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        theme::artwork(
-                            ui,
-                            None,
-                            38.0,
-                            colors,
-                        );
-
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("Aurora")
-                                    .size(21.0)
-                                    .strong(),
-                            );
-
-                            ui.label(
-                                RichText::new("Music Player")
-                                    .size(12.0)
-                                    .color(colors.secondary),
-                            );
-                        });
-                    });
-                }
-
-                ui.add_space(if compact { 18.0 } else { 25.0 });
-
-                if !compact {
-                    ui.label(
-                        RichText::new("EXPLORE")
-                            .size(10.0)
-                            .strong()
-                            .color(colors.secondary),
+                ui.vertical_centered(|ui| {
+                    theme::artwork(
+                        ui,
+                        None,
+                        40.0,
+                        colors,
                     );
-                    ui.add_space(6.0);
-                }
+                });
+
+                ui.add_space(20.0);
 
                 for (page, icon, label) in [
                     (Page::Home, NavIcon::Home, "Home"),
@@ -1039,31 +1152,19 @@ impl Aurora {
                         icon,
                         label,
                         self.page == page,
-                        compact,
                         colors,
                     ) {
                         self.change_page(page);
                     }
                 }
 
-                ui.add_space(if compact { 8.0 } else { 20.0 });
-
-                if !compact {
-                    ui.label(
-                        RichText::new("MANAGE")
-                            .size(10.0)
-                            .strong()
-                            .color(colors.secondary),
-                    );
-                    ui.add_space(5.0);
-                }
+                ui.add_space(12.0);
 
                 if theme::nav_button(
                     ui,
                     NavIcon::AddMusic,
                     "Add Music",
                     false,
-                    compact,
                     colors,
                 ) {
                     self.open_dialog(false, ctx);
@@ -1074,7 +1175,6 @@ impl Aurora {
                     NavIcon::Folder,
                     "Add Folder",
                     false,
-                    compact,
                     colors,
                 ) {
                     self.open_dialog(true, ctx);
@@ -1083,21 +1183,11 @@ impl Aurora {
                 ui.with_layout(
                     egui::Layout::bottom_up(egui::Align::LEFT),
                     |ui| {
-                        if !compact {
-                            ui.label(
-                                RichText::new("Aurora Music  1.0.0")
-                                    .size(11.0)
-                                    .color(colors.secondary),
-                            );
-                            ui.add_space(8.0);
-                        }
-
                         if theme::nav_button(
                             ui,
                             NavIcon::Settings,
                             "Settings",
                             self.page == Page::Settings,
-                            compact,
                             colors,
                         ) {
                             self.change_page(Page::Settings);
@@ -1582,20 +1672,34 @@ impl Aurora {
         theme::heading(ui, title, colors);
 
         ui.horizontal_wrapped(|ui| {
-            let search_width = ui.available_width().min(250.0).max(140.0);
-            let response = ui.add_sized(
-                [search_width, 36.0],
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Search songs, artists, albums..."),
+            let search_clicked = theme::search_button(
+                ui,
+                self.search_open,
+                colors,
             );
-
-            if response.changed() {
-                self.rebuild_visible();
+            if search_clicked {
+                self.search_open = true;
             }
 
-            if !self.search.is_empty() && ui.button("Clear").clicked() {
-                self.search.clear();
-                self.rebuild_visible();
+            if self.search_open {
+                let search_width = ui.available_width().min(230.0).max(120.0);
+                let response = ui.add_sized(
+                    [search_width, 36.0],
+                    egui::TextEdit::singleline(&mut self.search),
+                );
+                if search_clicked {
+                    response.request_focus();
+                }
+
+                if response.changed() {
+                    self.rebuild_visible();
+                }
+
+                if theme::clear_search_button(ui, colors) {
+                    self.search.clear();
+                    self.search_open = false;
+                    self.rebuild_visible();
+                }
             }
 
             let previous_sort = self.sort_mode;
@@ -2211,21 +2315,52 @@ impl Aurora {
                         colors,
                     );
 
-                    if ui
-                        .checkbox(
-                            &mut self.state.dark_mode,
-                            "Dark mode",
-                        )
-                        .changed()
-                    {
+                    let previous_theme = self.state.dark_mode;
+                    ui.horizontal(|ui| {
+                        ui.label("Theme");
+                        egui::ComboBox::from_id_salt("appearance_theme")
+                            .selected_text(if self.state.dark_mode { "Dark" } else { "Light" })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.state.dark_mode, true, "Dark");
+                                ui.selectable_value(&mut self.state.dark_mode, false, "Light");
+                            });
+                    });
+                    if previous_theme != self.state.dark_mode {
                         theme::apply(
                             ctx,
                             self.state.dark_mode,
                             self.state.accent,
+                            self.state.text_size.scale(),
                         );
                     }
 
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
+
+                    let previous_text_size = self.state.text_size;
+                    ui.horizontal(|ui| {
+                        ui.label("Text size");
+                        egui::ComboBox::from_id_salt("text_size")
+                            .selected_text(self.state.text_size.label())
+                            .show_ui(ui, |ui| {
+                                for size in [TextSize::Small, TextSize::Medium, TextSize::Large] {
+                                    ui.selectable_value(
+                                        &mut self.state.text_size,
+                                        size,
+                                        size.label(),
+                                    );
+                                }
+                            });
+                    });
+                    if previous_text_size != self.state.text_size {
+                        theme::apply(
+                            ctx,
+                            self.state.dark_mode,
+                            self.state.accent,
+                            self.state.text_size.scale(),
+                        );
+                    }
+
+                    ui.add_space(10.0);
 
                     ui.checkbox(
                         &mut self.state.compact_mode,
@@ -2269,6 +2404,7 @@ impl Aurora {
                             ctx,
                             self.state.dark_mode,
                             self.state.accent,
+                            self.state.text_size.scale(),
                         );
                     }
                 });
@@ -2329,6 +2465,13 @@ impl Aurora {
                         ui.label(format!("Repeat: {}", current_repeat));
                     });
 
+                    ui.add_space(8.0);
+
+                    ui.checkbox(
+                        &mut self.state.auto_advance,
+                        "Play next track automatically",
+                    );
+
                     ui.add_space(12.0);
 
                     ui.horizontal(|ui| {
@@ -2347,6 +2490,67 @@ impl Aurora {
                         }
                         ui.label(format!("{:.0}%", value * 100.0));
                     });
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Windows builds expose media keys, taskbar, and lock-screen controls.")
+                            .size(12.0)
+                            .color(colors.secondary),
+                    );
+                });
+
+                ui.add_space(16.0);
+
+                theme::card(ui, colors, |ui| {
+                    theme::section(
+                        ui,
+                        "Sleep Timer",
+                        colors,
+                    );
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Pause playback after");
+                        egui::ComboBox::from_id_salt("sleep_timer_duration")
+                            .selected_text(format!("{} min", self.sleep_duration_minutes))
+                            .show_ui(ui, |ui| {
+                                for (minutes, label) in [
+                                    (5, "5 minutes"),
+                                    (10, "10 minutes"),
+                                    (15, "15 minutes"),
+                                    (30, "30 minutes"),
+                                    (45, "45 minutes"),
+                                    (60, "1 hour"),
+                                    (90, "1 hour 30 minutes"),
+                                    (120, "2 hours"),
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.sleep_duration_minutes,
+                                        minutes,
+                                        label,
+                                    );
+                                }
+                            });
+
+                        if self.sleep_deadline.is_some() {
+                            if ui.button("Cancel timer").clicked() {
+                                self.cancel_sleep_timer();
+                            }
+                        } else if ui.button("Start timer").clicked() {
+                            self.start_sleep_timer();
+                        }
+                    });
+
+                    if let Some(deadline) = self.sleep_deadline {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        ui.label(format!(
+                            "Playback pauses in {}.",
+                            format_time(remaining.as_secs_f64()),
+                        ));
+                    } else if self.sleep_timer_expired {
+                        ui.label("Timer finished; playback was paused.");
+                    } else {
+                        ui.label("The timer is not saved when you close the app.");
+                    }
                 });
 
                 ui.add_space(16.0);
@@ -2472,12 +2676,14 @@ impl Aurora {
                         .show(ui, |ui| {
                             for (key, action) in [
                                 ("Space", "Play / Pause"),
-                                ("N", "Next song"),
-                                ("P", "Previous song"),
-                                ("Right", "Forward 5 seconds"),
-                                ("Left", "Back 5 seconds"),
-                                ("Up", "Increase volume"),
-                                ("Down", "Decrease volume"),
+                                ("Right Arrow", "Next track"),
+                                ("Left Arrow", "Previous track"),
+                                ("Ctrl + Right", "Seek forward 5 seconds"),
+                                ("Ctrl + Left", "Seek back 5 seconds"),
+                                ("Up Arrow", "Increase volume"),
+                                ("Down Arrow", "Decrease volume"),
+                                ("N", "Next track"),
+                                ("P", "Previous track"),
                                 ("M", "Mute / Unmute"),
                                 ("S", "Shuffle"),
                                 ("R", "Repeat mode"),
@@ -2510,13 +2716,6 @@ impl Aurora {
                         ui.hyperlink_to(DEVELOPER_NAME, DEVELOPER_GITHUB);
                     });
 
-                    ui.label("Language: Rust");
-
-                    ui.label("Interface: egui / eframe");
-
-                    ui.label("Audio: Rodio / Symphonia");
-
-                    ui.label("Metadata: Lofty");
                 });
 
                 ui.add_space(20.0);
@@ -2552,8 +2751,9 @@ impl eframe::App for Aurora {
         }
 
         self.process_events(ctx);
-
+        self.update_sleep_timer(ctx);
         self.keyboard(ctx);
+        self.sync_media_controls();
 
         let dropped_files = ctx.input(|input| {
             input.raw.dropped_files

@@ -65,6 +65,7 @@ jobs:
             "src/main.rs",
             "src/audio.rs",
             "src/library.rs",
+            "src/media_controls.rs",
             "src/theme.rs"
           )
 

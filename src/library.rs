@@ -91,6 +91,32 @@ impl RepeatMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TextSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl TextSize {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Medium => "Medium",
+            Self::Large => "Large",
+        }
+    }
+
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Small => 0.9,
+            Self::Medium => 1.0,
+            Self::Large => 1.15,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct SavedState {
@@ -102,6 +128,8 @@ pub struct SavedState {
     pub repeat: RepeatMode,
     pub show_artwork: bool,
     pub compact_mode: bool,
+    pub text_size: TextSize,
+    pub auto_advance: bool,
 }
 
 impl Default for SavedState {
@@ -115,6 +143,8 @@ impl Default for SavedState {
             repeat: RepeatMode::Off,
             show_artwork: true,
             compact_mode: false,
+            text_size: TextSize::Medium,
+            auto_advance: true,
         }
     }
 }
