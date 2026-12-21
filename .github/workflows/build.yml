@@ -1,4 +1,4 @@
-name: Build Aurora Music
+name: Aurora Music - Windows Build
 
 on:
   workflow_dispatch:
@@ -10,22 +10,50 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
+  CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
 
 jobs:
-  build:
-    name: Build Aurora Music Windows
+  build-windows:
+    name: Build Aurora Music EXE
     runs-on: windows-latest
     timeout-minutes: 90
 
     steps:
+      # ========================================
+      # DOWNLOAD SOURCE CODE
+      # ========================================
+
       - name: Checkout Repository
         uses: actions/checkout@v6
 
-      - name: Verify Project Files
+      # ========================================
+      # VERIFY OPERATING SYSTEM
+      # ========================================
+
+      - name: Verify Windows Runner
         shell: pwsh
         run: |
-          Write-Host "Checking Aurora Music project..."
+          Write-Host "===================================="
+          Write-Host " AURORA MUSIC - BUILD ENVIRONMENT"
+          Write-Host "===================================="
 
+          Write-Host "Operating System: $env:RUNNER_OS"
+          Write-Host "Architecture: $env:RUNNER_ARCH"
+
+          if ($env:RUNNER_OS -ne "Windows") {
+            Write-Host "::error::Windows runner required."
+            exit 1
+          }
+
+          Write-Host "Windows runner verified." -ForegroundColor Green
+
+      # ========================================
+      # VERIFY SOURCE FILES
+      # ========================================
+
+      - name: Verify Project Structure
+        shell: pwsh
+        run: |
           $requiredFiles = @(
             "Cargo.toml",
             "src/main.rs",
@@ -38,7 +66,7 @@ jobs:
 
           foreach ($file in $requiredFiles) {
             if (Test-Path $file) {
-              Write-Host "[FOUND] $file" -ForegroundColor Green
+              Write-Host "[OK] $file" -ForegroundColor Green
             } else {
               Write-Host "::error::Missing required file: $file"
               $missing = $true
@@ -49,58 +77,92 @@ jobs:
             exit 1
           }
 
-          Write-Host "All required project files found."
+          Write-Host "All required files found."
 
-      - name: Install Stable Rust
+      # ========================================
+      # INSTALL RUST
+      # ========================================
+
+      - name: Install Rust Stable
         shell: pwsh
         run: |
           rustup toolchain install stable --profile minimal
+
           rustup default stable
+
           rustup target add x86_64-pc-windows-msvc
 
-      - name: Check Rust Environment
-        shell: pwsh
-        run: |
-          rustc --version
-          cargo --version
           rustup show
 
-      - name: Cache Dependencies
+          rustc --version --verbose
+
+          cargo --version
+
+      # ========================================
+      # CACHE RUST DEPENDENCIES
+      # ========================================
+
+      - name: Cache Rust Dependencies
         uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: aurora-${{ runner.os }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}
+          key: aurora-windows-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}
           restore-keys: |
-            aurora-${{ runner.os }}-
+            aurora-windows-v2-${{ runner.os }}-
 
-      - name: Download Dependencies
+      # ========================================
+      # DOWNLOAD WINDOWS DEPENDENCIES
+      # ========================================
+
+      - name: Download Windows Dependencies
         shell: pwsh
         run: |
-          cargo fetch 2>&1 |
+          Write-Host "Downloading Windows dependencies..."
+
+          cargo fetch `
+            --target x86_64-pc-windows-msvc 2>&1 |
             Tee-Object -FilePath dependencies.log
 
           if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Dependency download failed."
             exit 1
           }
+
+      # ========================================
+      # CHECK RUST SOURCE CODE
+      # ========================================
 
       - name: Check Rust Compilation
         shell: pwsh
         run: |
-          cargo check --release --all-targets 2>&1 |
+          Write-Host "Checking Aurora Music source code..."
+
+          cargo check `
+            --release `
+            --target x86_64-pc-windows-msvc `
+            --all-targets 2>&1 |
             Tee-Object -FilePath compiler-errors.log
 
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::Rust compilation failed."
+            Write-Host "::error::Rust source compilation failed."
             exit 1
           }
+
+          Write-Host "Compilation check passed." -ForegroundColor Green
+
+      # ========================================
+      # RUN UNIT TESTS
+      # ========================================
 
       - name: Run Unit Tests
         shell: pwsh
         run: |
-          cargo test --release 2>&1 |
+          cargo test `
+            --release `
+            --target x86_64-pc-windows-msvc 2>&1 |
             Tee-Object -FilePath tests.log
 
           if ($LASTEXITCODE -ne 0) {
@@ -108,20 +170,34 @@ jobs:
             exit 1
           }
 
-      - name: Build Optimized Application
+      # ========================================
+      # BUILD OPTIMIZED WINDOWS EXE
+      # ========================================
+
+      - name: Build Aurora Music
         shell: pwsh
         run: |
-          Write-Host "Building Aurora Music..."
+          Write-Host "===================================="
+          Write-Host " BUILDING AURORA MUSIC"
+          Write-Host "===================================="
 
-          cargo build --release 2>&1 |
+          cargo build `
+            --release `
+            --target x86_64-pc-windows-msvc 2>&1 |
             Tee-Object -FilePath build.log
 
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::Release build failed."
+            Write-Host "::error::Windows build failed."
             exit 1
           }
 
-      - name: Prepare Executable
+          Write-Host "Build successful." -ForegroundColor Green
+
+      # ========================================
+      # PREPARE EXECUTABLE
+      # ========================================
+
+      - name: Prepare Windows Executable
         shell: pwsh
         run: |
           New-Item `
@@ -129,29 +205,35 @@ jobs:
             -Path "dist" `
             -Force
 
-          $source = "target/release/aurora-music.exe"
+          $exe = "target/x86_64-pc-windows-msvc/release/aurora-music.exe"
 
-          if (!(Test-Path $source)) {
-            Write-Host "::error::Executable not found."
+          if (!(Test-Path $exe)) {
+            Write-Host "::error::Executable not found at $exe"
             exit 1
           }
 
           Copy-Item `
-            $source `
+            $exe `
             "dist/Aurora-Music.exe" `
             -Force
 
-          $size = (
-            Get-Item "dist/Aurora-Music.exe"
-          ).Length
+          $file = Get-Item "dist/Aurora-Music.exe"
 
           $sizeMB = [math]::Round(
-            $size / 1MB,
+            $file.Length / 1MB,
             2
           )
 
-          Write-Host "Aurora Music built successfully."
-          Write-Host "Executable size: $sizeMB MB"
+          Write-Host "===================================="
+          Write-Host " Application: Aurora Music"
+          Write-Host " Architecture: Windows x64"
+          Write-Host " File: Aurora-Music.exe"
+          Write-Host " Size: $sizeMB MB"
+          Write-Host "===================================="
+
+      # ========================================
+      # GENERATE CHECKSUM
+      # ========================================
 
       - name: Generate SHA256 Checksum
         shell: pwsh
@@ -165,25 +247,40 @@ jobs:
               "dist/SHA256.txt" `
               -Encoding utf8
 
-      - name: Upload Aurora Music
+          Write-Host "SHA256 checksum generated."
+
+      # ========================================
+      # UPLOAD WINDOWS APPLICATION
+      # ========================================
+
+      - name: Upload Aurora Music EXE
         uses: actions/upload-artifact@v6
         with:
           name: Aurora-Music-Windows-x64
           path: |
             dist/Aurora-Music.exe
             dist/SHA256.txt
+          if-no-files-found: error
           compression-level: 9
           retention-days: 30
-          if-no-files-found: error
 
-      - name: Upload Dependency Lockfile
+      # ========================================
+      # UPLOAD DEPENDENCY LOCKFILE
+      # ========================================
+
+      - name: Upload Cargo Lock
         uses: actions/upload-artifact@v6
         with:
           name: Aurora-Music-Cargo-Lock
           path: Cargo.lock
           if-no-files-found: ignore
+          retention-days: 30
 
-      - name: Upload Compilation Error Logs
+      # ========================================
+      # UPLOAD ERROR LOGS
+      # ========================================
+
+      - name: Upload Error Logs
         if: failure()
         uses: actions/upload-artifact@v6
         with:
@@ -191,43 +288,35 @@ jobs:
           path: |
             dependencies.log
             compiler-errors.log
-            build.log
             tests.log
-          retention-days: 14
+            build.log
           if-no-files-found: ignore
+          retention-days: 14
 
-      - name: Build Summary
+      # ========================================
+      # BUILD SUMMARY
+      # ========================================
+
+      - name: Build Success Summary
         if: success()
         shell: pwsh
         run: |
-          $size = (
-            Get-Item "dist/Aurora-Music.exe"
-          ).Length
+          $file = Get-Item "dist/Aurora-Music.exe"
 
-          $sizeMB = [math]::Round(
-            $size / 1MB,
+          $size = [math]::Round(
+            $file.Length / 1MB,
             2
           )
 
           @"
-          # Aurora Music
-
-          ## Build Successful
+          # Aurora Music - Build Successful
 
           | Property | Details |
           |----------|---------|
           | Application | Aurora Music |
           | Version | 1.0.0 |
-          | Platform | Windows |
+          | Operating System | Windows |
           | Architecture | x64 |
           | Language | Rust |
-          | Build | Optimized Release |
-          | Executable | Aurora-Music.exe |
-          | Size | $sizeMB MB |
-
-          Download Aurora-Music-Windows-x64
-          from the Artifacts section.
-          "@ | Out-File `
-            -FilePath $env:GITHUB_STEP_SUMMARY `
-            -Encoding utf8 `
-            -Append
+          | Audio Backend | Windows WASAPI |
+          | Build Mode | Optimized Release 
