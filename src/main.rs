@@ -52,10 +52,25 @@ const APP_NAME: &str = "Aurora Music";
 
 const STORAGE_KEY: &str = "aurora_music_state";
 
+fn application_icon() -> egui::IconData {
+    let image = image::load_from_memory(
+        include_bytes!("../assets/aurora-music-icon.png"),
+    )
+    .expect("embedded Aurora Music icon must be a valid image")
+    .into_rgba8();
+
+    egui::IconData {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
+            .with_icon(std::sync::Arc::new(application_icon()))
             .with_inner_size([1240.0, 810.0])
             .with_min_inner_size([980.0, 650.0])
             .with_resizable(true),

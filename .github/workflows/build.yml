@@ -58,6 +58,9 @@ jobs:
         run: |
           $requiredFiles = @(
             "Cargo.toml",
+            "build.rs",
+            "assets/aurora-music-icon.png",
+            "assets/aurora-music.ico",
             "src/main.rs",
             "src/audio.rs",
             "src/library.rs",
