@@ -274,6 +274,8 @@ impl Aurora {
             1.0,
         );
 
+        theme::install_script_fonts(&cc.egui_ctx);
+
         theme::apply(
             &cc.egui_ctx,
             state.dark_mode,
@@ -1515,19 +1517,19 @@ impl Aurora {
             colors,
         );
 
-        theme::card(ui, colors, |ui| {
+        theme::compact_card(ui, colors, |ui| {
             ui.horizontal(|ui| {
                 theme::artwork(
                     ui,
                     self.artwork.as_ref(),
-                    145.0,
+                    104.0,
                     colors,
                 );
 
-                ui.add_space(18.0);
+                ui.add_space(12.0);
 
                 ui.vertical(|ui| {
-                    ui.add_space(8.0);
+                    ui.add_space(3.0);
 
                     ui.label(
                         RichText::new("AURORA MUSIC")
@@ -1544,7 +1546,7 @@ impl Aurora {
                             RichText::new(
                                 shorten(&track.title, 40),
                             )
-                            .size(25.0)
+                            .size(21.0)
                             .strong(),
                         );
 
@@ -1552,11 +1554,11 @@ impl Aurora {
                             RichText::new(
                                 shorten(&track.artist, 48),
                             )
-                            .size(16.0)
+                            .size(14.0)
                             .color(colors.secondary),
                         );
 
-                        ui.add_space(10.0);
+                        ui.add_space(6.0);
 
                         if theme::primary_button(
                             ui,
@@ -1574,7 +1576,7 @@ impl Aurora {
                             RichText::new(
                                 "Your music. Your way.",
                             )
-                            .size(25.0)
+                            .size(21.0)
                             .strong(),
                         );
 
@@ -1585,7 +1587,7 @@ impl Aurora {
                             .color(colors.secondary),
                         );
 
-                        ui.add_space(12.0);
+                        ui.add_space(7.0);
 
                         ui.horizontal(|ui| {
                             if theme::primary_button(
@@ -1615,7 +1617,7 @@ impl Aurora {
             });
         });
 
-        ui.add_space(16.0);
+        ui.add_space(10.0);
 
         ui.horizontal(|ui| {
             ui.label(
@@ -1838,6 +1840,11 @@ impl Aurora {
 
                         let current =
                             self.current == Some(index);
+                        let row_secondary = if current && self.state.dark_mode {
+                            Color32::from_rgb(211, 224, 240)
+                        } else {
+                            colors.secondary
+                        };
 
                         let background = if current {
                             colors.selected
@@ -1923,7 +1930,7 @@ impl Aurora {
                             egui::Align2::LEFT_CENTER,
                             format!("{}", row + 1),
                             egui::FontId::proportional(12.0),
-                            colors.secondary,
+                            row_secondary,
                         );
 
                         let title_x = x + 40.0;
@@ -1951,12 +1958,8 @@ impl Aurora {
                                 &track.title,
                                 title_limit,
                             ),
-                            egui::FontId::proportional(15.0),
-                            if current {
-                                colors.accent
-                            } else {
-                                colors.text
-                            },
+                            egui::FontId::proportional(if current { 16.0 } else { 15.0 }),
+                            colors.text,
                         );
 
                         if !self.state.compact_mode {
@@ -1975,7 +1978,7 @@ impl Aurora {
                                     title_limit + 6,
                                 ),
                                 egui::FontId::proportional(12.0),
-                                colors.secondary,
+                                row_secondary,
                             );
                         }
 
@@ -1987,7 +1990,7 @@ impl Aurora {
                             egui::Align2::RIGHT_CENTER,
                             &track.format,
                             egui::FontId::proportional(11.0),
-                            colors.secondary,
+                            row_secondary,
                         );
 
                         if response.clicked() {
@@ -2032,7 +2035,7 @@ impl Aurora {
                                         ),
                                     )
                                     .size(12.0)
-                                    .color(colors.secondary),
+                                    .color(row_secondary),
                                 );
 
                                 if theme::favorite_button(
