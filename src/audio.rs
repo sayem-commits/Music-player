@@ -137,6 +137,7 @@ fn audio_worker(
     let mut sink: Option<Sink> = None;
 
     let mut current_id = 0_u64;
+    let mut finished_reported = false;
 
     loop {
         let active = sink
@@ -169,8 +170,17 @@ fn audio_worker(
                 } => {
                     current_id = id;
 
-                    if let Some(old_sink) = sink.take() {
-                        old_sink.stop();
+                    // Keep an exhausted sink around for automatic transitions.
+                    // Reusing it avoids repeatedly attaching fresh mixer sources
+                    // to the output stream at every song boundary.
+                    let reuse_sink = sink
+                        .as_ref()
+                        .is_some_and(|player| player.empty());
+
+                    if !reuse_sink {
+                        if let Some(old_sink) = sink.take() {
+                            old_sink.stop();
+                        }
                     }
 
                     let file = match File::open(&path) {
@@ -240,13 +250,19 @@ fn audio_worker(
                         }
                     }
 
-                    let Some(output_stream) = stream.as_ref() else {
+                    if sink.is_none() {
+                        let Some(output_stream) = stream.as_ref() else {
+                            continue;
+                        };
+
+                        sink = Some(Sink::connect_new(
+                            output_stream.mixer(),
+                        ));
+                    }
+
+                    let Some(player) = sink.as_ref() else {
                         continue;
                     };
-
-                    let player = Sink::connect_new(
-                        output_stream.mixer(),
-                    );
 
                     player.set_volume(
                         volume.clamp(0.0, 1.0),
@@ -254,8 +270,7 @@ fn audio_worker(
 
                     player.append(decoder);
                     player.play();
-
-                    sink = Some(player);
+                    finished_reported = false;
 
                     let _ = events.send(
                         AudioEvent::Started {
@@ -267,18 +282,20 @@ fn audio_worker(
 
                 AudioCommand::Toggle => {
                     if let Some(player) = &sink {
-                        if player.is_paused() {
-                            player.play();
-                        } else {
-                            player.pause();
-                        }
+                        if !player.empty() {
+                            if player.is_paused() {
+                                player.play();
+                            } else {
+                                player.pause();
+                            }
 
-                        let _ = events.send(
-                            AudioEvent::Playing {
-                                id: current_id,
-                                value: !player.is_paused(),
-                            },
-                        );
+                            let _ = events.send(
+                                AudioEvent::Playing {
+                                    id: current_id,
+                                    value: !player.is_paused(),
+                                },
+                            );
+                        }
                     }
                 }
 
@@ -286,6 +303,7 @@ fn audio_worker(
                     if let Some(player) = sink.take() {
                         player.stop();
                     }
+                    finished_reported = false;
 
                     let _ = events.send(
                         AudioEvent::Playing {
@@ -339,13 +357,18 @@ fn audio_worker(
 
         if let Some(player) = &sink {
             if player.empty() {
-                sink = None;
+                if !finished_reported {
+                    // Keep the empty sink paused so the next track can reuse its
+                    // mixer connection instead of rebuilding it after each song.
+                    player.pause();
+                    finished_reported = true;
 
-                let _ = events.send(
-                    AudioEvent::Finished {
-                        id: current_id,
-                    },
-                );
+                    let _ = events.send(
+                        AudioEvent::Finished {
+                            id: current_id,
+                        },
+                    );
+                }
             } else {
                 let _ = events.send(
                     AudioEvent::Position {
