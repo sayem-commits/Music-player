@@ -34,11 +34,29 @@ pub struct Palette {
     pub selected: Color32,
 }
 
+fn mix_color(from: Color32, to: Color32, amount: f32) -> Color32 {
+    let amount = amount.clamp(0.0, 1.0);
+    let inverse = 1.0 - amount;
+
+    Color32::from_rgb(
+        (from.r() as f32 * inverse + to.r() as f32 * amount).round() as u8,
+        (from.g() as f32 * inverse + to.g() as f32 * amount).round() as u8,
+        (from.b() as f32 * inverse + to.b() as f32 * amount).round() as u8,
+    )
+}
+
 impl Palette {
     pub fn new(dark: bool, accent: usize) -> Self {
         let accent = ACCENTS[
             accent.min(ACCENTS.len() - 1)
         ];
+
+        let selected = if dark {
+            let soft_accent = mix_color(accent, Color32::WHITE, 0.22);
+            mix_color(Color32::from_rgb(30, 33, 41), soft_accent, 0.40)
+        } else {
+            mix_color(Color32::WHITE, accent, 0.10)
+        };
 
         if dark {
             Self {
@@ -51,12 +69,7 @@ impl Palette {
                 text: Color32::from_rgb(245, 246, 250),
                 secondary: Color32::from_rgb(165, 171, 185),
                 accent,
-                selected: Color32::from_rgba_unmultiplied(
-                    accent.r(),
-                    accent.g(),
-                    accent.b(),
-                    48,
-                ),
+                selected,
             }
         } else {
             Self {
@@ -69,15 +82,40 @@ impl Palette {
                 text: Color32::from_rgb(31, 35, 44),
                 secondary: Color32::from_rgb(100, 108, 124),
                 accent,
-                selected: Color32::from_rgba_unmultiplied(
-                    accent.r(),
-                    accent.g(),
-                    accent.b(),
-                    34,
-                ),
+                selected,
             }
         }
     }
+}
+
+pub fn install_script_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    fonts.font_data.insert(
+        "NotoSansBengali".to_owned(),
+        egui::FontData::from_static(
+            include_bytes!("../assets/fonts/NotoSansBengali.ttf"),
+        ),
+    );
+    fonts.font_data.insert(
+        "NotoSansDevanagari".to_owned(),
+        egui::FontData::from_static(
+            include_bytes!("../assets/fonts/NotoSansDevanagari.ttf"),
+        ),
+    );
+
+    for family in [
+        egui::FontFamily::Proportional,
+        egui::FontFamily::Monospace,
+    ] {
+        let fallbacks = fonts.families
+            .get_mut(&family)
+            .expect("default egui font family must exist");
+        fallbacks.push("NotoSansBengali".to_owned());
+        fallbacks.push("NotoSansDevanagari".to_owned());
+    }
+
+    ctx.set_fonts(fonts);
 }
 
 pub fn apply(
@@ -188,14 +226,30 @@ pub fn card(
     colors: Palette,
     content: impl FnOnce(&mut egui::Ui),
 ) {
+    card_with_margin(ui, colors, 20.0, content);
+}
+
+pub fn compact_card(
+    ui: &mut egui::Ui,
+    colors: Palette,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    card_with_margin(ui, colors, 14.0, content);
+}
+
+fn card_with_margin(
+    ui: &mut egui::Ui,
+    colors: Palette,
+    margin: f32,
+    content: impl FnOnce(&mut egui::Ui),
+) {
     egui::Frame::none()
         .fill(colors.surface)
         .stroke(Stroke::new(1.0, colors.border))
         .rounding(16.0)
-        .inner_margin(20.0)
+        .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-
             content(ui);
         });
 }

@@ -62,6 +62,8 @@ jobs:
             "installer.iss",
             "assets/aurora-music-icon.png",
             "assets/aurora-music.ico",
+            "assets/fonts/NotoSansBengali.ttf",
+            "assets/fonts/NotoSansDevanagari.ttf",
             "src/main.rs",
             "src/audio.rs",
             "src/library.rs",
