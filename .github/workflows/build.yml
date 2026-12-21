@@ -285,8 +285,12 @@ jobs:
             "/LOG=$installLog"
           )
 
-          & $installer @installerArgs
-          $installExitCode = $LASTEXITCODE
+          $installProcess = Start-Process `
+            -FilePath $installer `
+            -ArgumentList $installerArgs `
+            -Wait `
+            -PassThru
+          $installExitCode = $installProcess.ExitCode
           if ($installExitCode -ne 0) {
             $details = if (Test-Path $installLog) {
               (Get-Content $installLog -Tail 20) -join " | "
@@ -304,8 +308,12 @@ jobs:
             exit 1
           }
 
-          & $uninstaller /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-          $uninstallExitCode = $LASTEXITCODE
+          $uninstallProcess = Start-Process `
+            -FilePath $uninstaller `
+            -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") `
+            -Wait `
+            -PassThru
+          $uninstallExitCode = $uninstallProcess.ExitCode
           if ($uninstallExitCode -ne 0) {
             Write-Host "::error::Silent uninstall failed with exit code ${uninstallExitCode}."
             exit 1
