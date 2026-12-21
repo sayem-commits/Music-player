@@ -27,6 +27,7 @@ pub struct Palette {
     pub surface: Color32,
     pub hover: Color32,
     pub border: Color32,
+    pub progress_track: Color32,
     pub text: Color32,
     pub secondary: Color32,
     pub accent: Color32,
@@ -41,43 +42,39 @@ impl Palette {
 
         if dark {
             Self {
-                background: Color32::from_rgb(25, 25, 27),
-
-                sidebar: Color32::from_rgb(31, 31, 34),
-
-                surface: Color32::from_rgb(39, 39, 43),
-
-                hover: Color32::from_rgb(51, 51, 56),
-
-                border: Color32::from_rgb(57, 57, 62),
-
-                text: Color32::from_rgb(245, 245, 247),
-
-                secondary: Color32::from_rgb(173, 173, 183),
-
+                background: Color32::from_rgb(18, 19, 24),
+                sidebar: Color32::from_rgb(24, 26, 32),
+                surface: Color32::from_rgb(30, 33, 41),
+                hover: Color32::from_rgb(45, 49, 60),
+                border: Color32::from_rgb(54, 59, 72),
+                progress_track: Color32::from_rgb(78, 84, 101),
+                text: Color32::from_rgb(245, 246, 250),
+                secondary: Color32::from_rgb(165, 171, 185),
                 accent,
-
-                selected: Color32::from_rgb(48, 48, 54),
+                selected: Color32::from_rgba_unmultiplied(
+                    accent.r(),
+                    accent.g(),
+                    accent.b(),
+                    48,
+                ),
             }
         } else {
             Self {
-                background: Color32::from_rgb(245, 246, 249),
-
-                sidebar: Color32::from_rgb(235, 237, 242),
-
+                background: Color32::from_rgb(244, 246, 250),
+                sidebar: Color32::from_rgb(235, 238, 245),
                 surface: Color32::WHITE,
-
-                hover: Color32::from_rgb(224, 227, 234),
-
-                border: Color32::from_rgb(218, 221, 228),
-
-                text: Color32::from_rgb(28, 30, 35),
-
-                secondary: Color32::from_rgb(95, 99, 110),
-
+                hover: Color32::from_rgb(228, 232, 241),
+                border: Color32::from_rgb(212, 218, 230),
+                progress_track: Color32::from_rgb(194, 202, 218),
+                text: Color32::from_rgb(31, 35, 44),
+                secondary: Color32::from_rgb(100, 108, 124),
                 accent,
-
-                selected: Color32::from_rgb(222, 228, 238),
+                selected: Color32::from_rgba_unmultiplied(
+                    accent.r(),
+                    accent.g(),
+                    accent.b(),
+                    34,
+                ),
             }
         }
     }
@@ -112,7 +109,7 @@ pub fn apply(
     );
 
     visuals.window_rounding =
-        egui::Rounding::same(12.0);
+        egui::Rounding::same(16.0);
 
     visuals.widgets.inactive.bg_fill =
         colors.surface;
@@ -120,8 +117,11 @@ pub fn apply(
     visuals.widgets.inactive.weak_bg_fill =
         colors.hover;
 
+    visuals.widgets.inactive.bg_stroke =
+        Stroke::new(1.0, colors.border);
+
     visuals.widgets.inactive.rounding =
-        egui::Rounding::same(7.0);
+        egui::Rounding::same(10.0);
 
     visuals.widgets.hovered.bg_fill =
         colors.accent;
@@ -130,26 +130,33 @@ pub fn apply(
         colors.hover;
 
     visuals.widgets.hovered.rounding =
-        egui::Rounding::same(7.0);
+        egui::Rounding::same(10.0);
 
     visuals.widgets.active.bg_fill =
         colors.accent;
 
     visuals.widgets.active.rounding =
-        egui::Rounding::same(7.0);
+        egui::Rounding::same(10.0);
 
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
 
+    style.animation_time = 0.14;
+
     style.spacing.item_spacing =
-        egui::vec2(9.0, 8.0);
+        egui::vec2(10.0, 8.0);
 
     style.spacing.button_padding =
-        egui::vec2(13.0, 8.0);
+        egui::vec2(14.0, 8.0);
 
     style.spacing.interact_size =
-        egui::vec2(38.0, 28.0);
+        egui::vec2(38.0, 30.0);
+
+    style.spacing.scroll.floating = true;
+    style.spacing.scroll.bar_width = 9.0;
+    style.spacing.scroll.floating_width = 5.0;
+    style.spacing.scroll.foreground_color = true;
 
     style.text_styles.insert(
         egui::TextStyle::Heading,
@@ -182,8 +189,8 @@ pub fn card(
     egui::Frame::none()
         .fill(colors.surface)
         .stroke(Stroke::new(1.0, colors.border))
-        .rounding(13.0)
-        .inner_margin(18.0)
+        .rounding(16.0)
+        .inner_margin(20.0)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
 
@@ -221,14 +228,213 @@ pub fn section(
     ui.add_space(10.0);
 }
 
+#[derive(Clone, Copy)]
+pub enum NavIcon {
+    Home,
+    Library,
+    Favorites,
+    Queue,
+    NowPlaying,
+    AddMusic,
+    Folder,
+    Settings,
+}
+
+fn paint_nav_icon(
+    painter: &egui::Painter,
+    icon: NavIcon,
+    center: Pos2,
+    color: Color32,
+) {
+    let stroke = Stroke::new(1.8, color);
+
+    match icon {
+        NavIcon::Home => {
+            painter.line_segment(
+                [center + egui::vec2(-8.0, -1.0), center + egui::vec2(0.0, -8.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(0.0, -8.0), center + egui::vec2(8.0, -1.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(-6.0, -2.5), center + egui::vec2(-6.0, 7.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(6.0, -2.5), center + egui::vec2(6.0, 7.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(-6.0, 7.0), center + egui::vec2(6.0, 7.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(0.0, 7.0), center + egui::vec2(0.0, 2.0)],
+                stroke,
+            );
+        }
+
+        NavIcon::Library => {
+            painter.line_segment(
+                [center + egui::vec2(-7.0, -8.0), center + egui::vec2(7.0, -8.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(-7.0, 8.0), center + egui::vec2(7.0, 8.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(-7.0, -8.0), center + egui::vec2(-7.0, 8.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(7.0, -8.0), center + egui::vec2(7.0, 8.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(0.0, -8.0), center + egui::vec2(0.0, 8.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(-4.0, -4.0), center + egui::vec2(-2.0, -4.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(2.0, -4.0), center + egui::vec2(4.0, -4.0)],
+                stroke,
+            );
+        }
+
+        NavIcon::Favorites => {
+            painter.text(
+                center + egui::vec2(0.0, -1.0),
+                egui::Align2::CENTER_CENTER,
+                "♡",
+                FontId::proportional(21.0),
+                color,
+            );
+        }
+
+        NavIcon::Queue => {
+            for y in [-5.0, 0.0, 5.0] {
+                painter.circle_filled(
+                    center + egui::vec2(-7.0, y),
+                    1.4,
+                    color,
+                );
+                painter.line_segment(
+                    [center + egui::vec2(-3.0, y), center + egui::vec2(7.0, y)],
+                    stroke,
+                );
+            }
+        }
+
+        NavIcon::NowPlaying => {
+            for (x, height) in [(-6.0, 8.0), (-2.0, 15.0), (2.0, 11.0), (6.0, 6.0)] {
+                painter.rect_filled(
+                    Rect::from_center_size(
+                        center + egui::vec2(x, 0.0),
+                        egui::vec2(2.4, height),
+                    ),
+                    1.2,
+                    color,
+                );
+            }
+        }
+
+        NavIcon::AddMusic => {
+            painter.line_segment(
+                [center + egui::vec2(-3.0, 5.0), center + egui::vec2(-3.0, -7.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(-3.0, -7.0), center + egui::vec2(4.0, -5.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(4.0, -5.0), center + egui::vec2(4.0, 2.0)],
+                stroke,
+            );
+            painter.circle_filled(
+                center + egui::vec2(-5.0, 6.0),
+                2.5,
+                color,
+            );
+            painter.circle_filled(
+                center + egui::vec2(2.0, 3.0),
+                2.5,
+                color,
+            );
+            painter.line_segment(
+                [center + egui::vec2(6.0, -8.0), center + egui::vec2(6.0, -3.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(3.5, -5.5), center + egui::vec2(8.5, -5.5)],
+                stroke,
+            );
+        }
+
+        NavIcon::Folder => {
+            let points = [
+                (-8.0, -5.0),
+                (-2.5, -5.0),
+                (0.0, -2.5),
+                (8.0, -2.5),
+                (7.0, 6.5),
+                (-8.0, 6.5),
+                (-8.0, -5.0),
+            ];
+            for pair in points.windows(2) {
+                painter.line_segment(
+                    [
+                        center + egui::vec2(pair[0].0, pair[0].1),
+                        center + egui::vec2(pair[1].0, pair[1].1),
+                    ],
+                    stroke,
+                );
+            }
+        }
+
+        NavIcon::Settings => {
+            const DIRECTIONS: [(f32, f32); 8] = [
+                (0.0, -1.0),
+                (0.707, -0.707),
+                (1.0, 0.0),
+                (0.707, 0.707),
+                (0.0, 1.0),
+                (-0.707, 0.707),
+                (-1.0, 0.0),
+                (-0.707, -0.707),
+            ];
+
+            for (x, y) in DIRECTIONS {
+                let direction = egui::vec2(x, y);
+                painter.line_segment(
+                    [center + direction * 5.2, center + direction * 8.0],
+                    stroke,
+                );
+            }
+
+            painter.circle_stroke(center, 5.0, stroke);
+            painter.circle_stroke(center, 1.7, stroke);
+        }
+    }
+}
+
 pub fn nav_button(
     ui: &mut egui::Ui,
+    icon: NavIcon,
     title: &str,
     selected: bool,
+    compact: bool,
     colors: Palette,
 ) -> bool {
+    let height = if compact { 44.0 } else { 42.0 };
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 42.0),
+        egui::vec2(ui.available_width(), height),
         Sense::click(),
     );
 
@@ -240,46 +446,148 @@ pub fn nav_button(
         Color32::TRANSPARENT
     };
 
-    ui.painter().rect_filled(
-        rect,
-        8.0,
-        background,
-    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 10.0, background);
 
-    if selected {
+    if selected && !compact {
         let indicator = Rect::from_center_size(
-            Pos2::new(
-                rect.left() + 3.0,
-                rect.center().y,
-            ),
-            egui::vec2(3.5, 21.0),
+            Pos2::new(rect.left() + 3.0, rect.center().y),
+            egui::vec2(3.0, 20.0),
         );
-
-        ui.painter().rect_filled(
-            indicator,
-            3.0,
-            colors.accent,
-        );
+        painter.rect_filled(indicator, 2.0, colors.accent);
     }
 
-    ui.painter().text(
-        Pos2::new(
-            rect.left() + 16.0,
-            rect.center().y,
-        ),
-        egui::Align2::LEFT_CENTER,
-        title,
-        FontId::proportional(15.0),
-        colors.text,
-    );
+    let icon_color = if selected {
+        colors.accent
+    } else {
+        colors.secondary
+    };
+    let icon_center = if compact {
+        rect.center()
+    } else {
+        Pos2::new(rect.left() + 22.0, rect.center().y)
+    };
+    paint_nav_icon(painter, icon, icon_center, icon_color);
+
+    if !compact {
+        painter.text(
+            Pos2::new(rect.left() + 44.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(14.5),
+            if selected { colors.text } else { colors.secondary },
+        );
+    }
 
     if response.hovered() {
-        ui.ctx().set_cursor_icon(
-            egui::CursorIcon::PointingHand,
-        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    response.clicked()
+    let clicked = response.clicked();
+    if compact {
+        let _ = response.on_hover_text(title);
+    }
+
+    clicked
+}
+
+pub fn favorite_button(
+    ui: &mut egui::Ui,
+    favorite: bool,
+    colors: Palette,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(32.0, 32.0),
+        Sense::click(),
+    );
+
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.circle_filled(rect.center(), 15.0, colors.hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        if favorite { "♥" } else { "♡" },
+        FontId::proportional(21.0),
+        if favorite {
+            Color32::from_rgb(244, 83, 129)
+        } else {
+            colors.secondary
+        },
+    );
+
+    let clicked = response.clicked();
+    let tooltip = if favorite {
+        "Remove from favorites"
+    } else {
+        "Add to favorites"
+    };
+    let _ = response.on_hover_text(tooltip);
+
+    clicked
+}
+
+pub fn volume_button(
+    ui: &mut egui::Ui,
+    muted: bool,
+    colors: Palette,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(32.0, 32.0),
+        Sense::click(),
+    );
+    let center = rect.center();
+    let painter = ui.painter();
+    let icon_color = if muted { colors.secondary } else { colors.text };
+
+    if response.hovered() {
+        painter.circle_filled(center, 15.0, colors.hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    painter.rect_filled(
+        Rect::from_center_size(
+            center + egui::vec2(-6.0, 0.0),
+            egui::vec2(4.0, 7.0),
+        ),
+        1.0,
+        icon_color,
+    );
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            center + egui::vec2(-4.0, -4.0),
+            center + egui::vec2(3.0, -8.0),
+            center + egui::vec2(3.0, 8.0),
+            center + egui::vec2(-4.0, 4.0),
+        ],
+        icon_color,
+        Stroke::NONE,
+    ));
+
+    if muted {
+        painter.line_segment(
+            [center + egui::vec2(5.0, -4.0), center + egui::vec2(10.0, 4.0)],
+            Stroke::new(2.0, icon_color),
+        );
+        painter.line_segment(
+            [center + egui::vec2(10.0, -4.0), center + egui::vec2(5.0, 4.0)],
+            Stroke::new(2.0, icon_color),
+        );
+    } else {
+        for (y1, y2) in [(-5.0, -3.0), (-2.0, 0.0), (1.0, 3.0), (3.0, 5.0)] {
+            painter.line_segment(
+                [center + egui::vec2(5.0, y1), center + egui::vec2(7.0, y2)],
+                Stroke::new(1.6, icon_color),
+            );
+        }
+    }
+
+    let clicked = response.clicked();
+    let _ = response.on_hover_text(if muted { "Unmute" } else { "Mute" });
+    clicked
 }
 
 pub fn primary_button(
@@ -294,7 +602,7 @@ pub fn primary_button(
                 .strong(),
         )
         .fill(colors.accent)
-        .rounding(8.0)
+        .rounding(11.0)
         .min_size(egui::vec2(110.0, 36.0)),
     )
     .clicked()

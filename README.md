@@ -27,7 +27,7 @@ Run the test suite with:
 cargo test
 ```
 
-The project enables X11 and Wayland support for Linux and has a Windows x64 build workflow. Native platform development libraries may be required by `eframe`, `rfd`, and the audio backend. Windows release builds use the MSVC toolchain and are produced by the GitHub Actions workflow in `.github/workflows/build.yml`.
+The project enables X11 and Wayland support for Linux and has a Windows x64 build workflow. Native platform development libraries may be required by `eframe`, `rfd`, and the audio backend. Windows builds use the MSVC toolchain and are produced by the GitHub Actions workflow in `.github/workflows/build.yml`. The workflow provides both the directly runnable `Aurora-Music.exe` and an `Aurora-Music-Setup.exe` installer. The per-user installer creates a Start Menu shortcut, offers an optional desktop shortcut, and registers a normal Windows uninstaller under **Settings → Apps**; it does not require administrator access. Uninstalling removes the application but leaves the user's saved library and preferences intact.
 
 ## Persistence and files
 
