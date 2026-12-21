@@ -154,10 +154,6 @@ jobs:
             Tee-Object -FilePath compiler-errors.log
 
           if ($LASTEXITCODE -ne 0) {
-            Get-Content "compiler-errors.log" |
-              Select-String -Pattern 'error(\[[^]]+\])?:| --> ' |
-              ForEach-Object { Write-Host "::error::rustc: $($_.Line)" }
-
             Write-Host "::error::Rust source compilation failed."
             exit 1
           }
