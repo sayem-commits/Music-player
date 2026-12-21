@@ -590,6 +590,245 @@ pub fn volume_button(
     clicked
 }
 
+#[derive(Clone, Copy)]
+pub enum ModeIcon {
+    Shuffle,
+    Repeat,
+    RepeatOne,
+}
+
+fn paint_mode_icon(
+    painter: &egui::Painter,
+    icon: ModeIcon,
+    center: Pos2,
+    color: Color32,
+) {
+    let stroke = Stroke::new(1.8, color);
+
+    match icon {
+        ModeIcon::Shuffle => {
+            for (from, to) in [
+                (egui::vec2(-7.0, -6.0), egui::vec2(-3.0, -6.0)),
+                (egui::vec2(-3.0, -6.0), egui::vec2(4.0, 5.0)),
+                (egui::vec2(4.0, 5.0), egui::vec2(7.0, 5.0)),
+                (egui::vec2(-7.0, 6.0), egui::vec2(-3.0, 6.0)),
+                (egui::vec2(-3.0, 6.0), egui::vec2(4.0, -5.0)),
+                (egui::vec2(4.0, -5.0), egui::vec2(7.0, -5.0)),
+            ] {
+                painter.line_segment([center + from, center + to], stroke);
+            }
+            painter.line_segment(
+                [center + egui::vec2(7.0, 5.0), center + egui::vec2(3.5, 2.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(7.0, 5.0), center + egui::vec2(3.5, 8.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(7.0, -5.0), center + egui::vec2(3.5, -8.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + egui::vec2(7.0, -5.0), center + egui::vec2(3.5, -2.0)],
+                stroke,
+            );
+        }
+
+        ModeIcon::Repeat | ModeIcon::RepeatOne => {
+            for (from, to) in [
+                (egui::vec2(-6.0, -4.0), egui::vec2(5.0, -4.0)),
+                (egui::vec2(7.0, -4.0), egui::vec2(7.0, 4.0)),
+                (egui::vec2(7.0, 4.0), egui::vec2(-5.0, 4.0)),
+                (egui::vec2(-7.0, 4.0), egui::vec2(-7.0, -4.0)),
+                (egui::vec2(5.0, -4.0), egui::vec2(2.0, -7.0)),
+                (egui::vec2(5.0, -4.0), egui::vec2(2.0, -1.0)),
+                (egui::vec2(-5.0, 4.0), egui::vec2(-2.0, 1.0)),
+                (egui::vec2(-5.0, 4.0), egui::vec2(-2.0, 7.0)),
+            ] {
+                painter.line_segment([center + from, center + to], stroke);
+            }
+
+            if matches!(icon, ModeIcon::RepeatOne) {
+                painter.text(
+                    center,
+                    egui::Align2::CENTER_CENTER,
+                    "1",
+                    FontId::proportional(9.0),
+                    color,
+                );
+            }
+        }
+    }
+}
+
+pub fn volume_progress_slider(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    width: f32,
+    colors: Palette,
+) -> bool {
+    let previous = *value;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width.max(36.0), 24.0),
+        Sense::click_and_drag(),
+    );
+    let track_rect = Rect::from_center_size(
+        rect.center(),
+        egui::vec2((rect.width() - 14.0).max(18.0), 6.0),
+    );
+
+    if response.clicked() {
+        response.request_focus();
+    }
+
+    if response.dragged()
+        || response.drag_stopped()
+        || response.clicked()
+    {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            *value = ((pointer.x - track_rect.left())
+                / track_rect.width().max(1.0))
+                .clamp(0.0, 1.0);
+        }
+    }
+
+    if response.has_focus() {
+        let keyboard_value = ui.input(|input| {
+            if input.key_pressed(egui::Key::Home) {
+                Some(0.0)
+            } else if input.key_pressed(egui::Key::End) {
+                Some(1.0)
+            } else {
+                let step: f32 = if input.modifiers.shift {
+                    0.1
+                } else {
+                    0.02
+                };
+                let mut change = 0.0_f32;
+
+                if input.key_pressed(egui::Key::ArrowLeft)
+                    || input.key_pressed(egui::Key::ArrowDown)
+                {
+                    change -= step;
+                }
+                if input.key_pressed(egui::Key::ArrowRight)
+                    || input.key_pressed(egui::Key::ArrowUp)
+                {
+                    change += step;
+                }
+
+                (change != 0.0).then_some((*value + change).clamp(0.0, 1.0))
+            }
+        });
+
+        if let Some(next) = keyboard_value {
+            *value = next;
+        }
+    }
+
+    *value = (*value).clamp(0.0, 1.0);
+
+    let painter = ui.painter();
+    let track_color = if response.hovered() || response.has_focus() {
+        colors.hover
+    } else {
+        colors.progress_track
+    };
+    painter.rect_filled(track_rect, 3.0, track_color);
+
+    let filled_width = track_rect.width() * *value;
+    if filled_width > 0.0 {
+        let fill_rect = Rect::from_min_max(
+            track_rect.min,
+            egui::pos2(
+                track_rect.left() + filled_width,
+                track_rect.bottom(),
+            ),
+        );
+        painter.rect_filled(fill_rect, 3.0, colors.accent);
+    }
+
+    let knob_center = egui::pos2(
+        track_rect.left() + filled_width,
+        track_rect.center().y,
+    );
+    painter.circle_filled(knob_center, 7.0, colors.surface);
+    painter.circle_stroke(
+        knob_center,
+        6.5,
+        Stroke::new(
+            if response.has_focus() { 2.0 } else { 1.5 },
+            colors.accent,
+        ),
+    );
+    painter.circle_filled(knob_center, 3.0, colors.accent);
+
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let changed = (*value - previous).abs() > f32::EPSILON;
+    let tooltip = format!(
+        "Volume: {:.0}% — drag to adjust, use arrow keys when focused",
+        *value * 100.0,
+    );
+    let _ = response.on_hover_text(tooltip);
+    changed
+}
+
+pub fn mode_button(
+    ui: &mut egui::Ui,
+    icon: ModeIcon,
+    active: bool,
+    tooltip: &str,
+    colors: Palette,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(34.0, 34.0),
+        Sense::click(),
+    );
+    let background = if active {
+        colors.selected
+    } else if response.hovered() {
+        colors.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    let icon_color = if active {
+        colors.accent
+    } else {
+        colors.secondary
+    };
+
+    ui.painter().rect_filled(rect, 10.0, background);
+    paint_mode_icon(ui.painter(), icon, rect.center(), icon_color);
+
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            9.0,
+            Stroke::new(1.0, colors.accent),
+        );
+    }
+
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if response.clicked() {
+        response.request_focus();
+    }
+    let keyboard_clicked = response.has_focus()
+        && ui.input(|input| {
+            input.key_pressed(egui::Key::Space)
+                || input.key_pressed(egui::Key::Enter)
+        });
+    let clicked = response.clicked() || keyboard_clicked;
+    let _ = response.on_hover_text(tooltip);
+    clicked
+}
+
 pub fn primary_button(
     ui: &mut egui::Ui,
     text: &str,
