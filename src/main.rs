@@ -1622,15 +1622,24 @@ impl Aurora {
             });
     }
 
-    fn search_toolbar(&mut self, ui: &mut egui::Ui, colors: Palette) {
+    fn search_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        colors: Palette,
+        always_open: bool,
+    ) {
         ui.horizontal_wrapped(|ui| {
-            let search_clicked = theme::search_button(ui, self.search_open, colors);
+            let search_clicked = theme::search_button(
+                ui,
+                self.search_open || always_open,
+                colors,
+            );
             if search_clicked {
                 self.search_open = true;
                 self.search_focus_requested = true;
             }
 
-            if self.search_open {
+            if self.search_open || always_open {
                 let available_width = ui.available_width().max(1.0);
                 let search_width = available_width.min(230.0).max(80.0).min(available_width);
                 let response = ui.add_sized(
@@ -1663,110 +1672,19 @@ impl Aurora {
         ctx: &egui::Context,
         colors: Palette,
     ) {
-        theme::heading(
-            ui,
-            "Home",
-            colors,
-        );
-
-        self.search_toolbar(ui, colors);
-        ui.add_space(8.0);
-
-        theme::compact_card(ui, colors, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                theme::artwork(
-                    ui,
-                    self.artwork.as_ref(),
-                    104.0,
-                    colors,
-                );
-
-                ui.add_space(12.0);
-
-                ui.vertical(|ui| {
-                    ui.add_space(3.0);
-
-                    ui.label(
-                        RichText::new("AURORA MUSIC")
-                            .size(12.0)
-                            .strong()
-                            .color(colors.accent),
-                    );
-
-                    if let Some(index) = self.current {
-                        let track =
-                            &self.state.tracks[index];
-
-                        metadata_label(
-                            &mut self.script_text_cache,
-                            ui,
-                            &track.title,
-                            21.0,
-                            colors.text,
-                            40,
-                            true,
-                        );
-
-                        metadata_label(
-                            &mut self.script_text_cache,
-                            ui,
-                            &track.artist,
-                            14.0,
-                            colors.secondary,
-                            48,
-                            false,
-                        );
-
-                        ui.add_space(6.0);
-
-                        if theme::primary_button(
-                            ui,
-                            if self.playing || self.loading {
-                                "Pause"
-                            } else {
-                                "Play"
-                            },
-                            colors,
-                        ) {
-                            self.toggle_playback();
-                        }
-                    } else {
-                        ui.label(
-                            RichText::new(
-                                "Your music. Your way.",
-                            )
-                            .size(21.0)
-                            .strong(),
-                        );
-
-                        ui.label(
-                            RichText::new(
-                                "Add your favorite songs to get started.",
-                            )
-                            .color(colors.secondary),
-                        );
-
-                        ui.add_space(7.0);
-
-                        ui.horizontal_wrapped(|ui| {
-                            if theme::primary_button(ui, "Add Music", colors) {
-                                self.open_dialog(false, ctx);
-                            }
-
-                            if ui.button("Open Folder").clicked() {
-                                self.open_dialog(true, ctx);
-                            }
-
-                            if ui.button("Browse Library").clicked() {
-                                self.change_page(Page::Library);
-                            }
-                        });
-                    }
-                });
-            });
+        // Keep search beside the page title so the library starts higher up.
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Home")
+                    .size(26.0)
+                    .strong()
+                    .color(colors.text),
+            );
+            ui.add_space(8.0);
+            self.search_toolbar(ui, colors, true);
         });
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         ui.horizontal_wrapped(|ui| {
             ui.label(
@@ -1782,24 +1700,28 @@ impl Aurora {
             };
             ui.label(RichText::new(count).color(colors.secondary));
 
-            if theme::primary_button(ui, "Play All", colors) {
-                self.play_all();
-            }
-            if ui.button("Browse Library").clicked() {
-                self.change_page(Page::Library);
-            }
-            if ui.button("Favorites").clicked() {
-                self.change_page(Page::Favorites);
+            if self.state.tracks.is_empty() {
+                if theme::primary_button(ui, "Add Music", colors) {
+                    self.open_dialog(false, ctx);
+                }
+                if ui.button("Open Folder").clicked() {
+                    self.open_dialog(true, ctx);
+                }
+            } else {
+                if theme::primary_button(ui, "Play All", colors) {
+                    self.play_all();
+                }
+                if ui.button("Browse Library").clicked() {
+                    self.change_page(Page::Library);
+                }
+                if ui.button("Favorites").clicked() {
+                    self.change_page(Page::Favorites);
+                }
             }
         });
 
-        ui.add_space(12.0);
-
-        self.track_list(
-            ui,
-            colors,
-            false,
-        );
+        ui.add_space(10.0);
+        self.track_list(ui, colors, false);
     }
 
     fn library_page(
@@ -1815,7 +1737,7 @@ impl Aurora {
         };
 
         theme::heading(ui, title, colors);
-        self.search_toolbar(ui, colors);
+        self.search_toolbar(ui, colors, false);
         ui.add_space(6.0);
 
         ui.horizontal_wrapped(|ui| {

@@ -229,14 +229,6 @@ pub fn card(
     card_with_margin(ui, colors, 20.0, content);
 }
 
-pub fn compact_card(
-    ui: &mut egui::Ui,
-    colors: Palette,
-    content: impl FnOnce(&mut egui::Ui),
-) {
-    card_with_margin(ui, colors, 14.0, content);
-}
-
 fn card_with_margin(
     ui: &mut egui::Ui,
     colors: Palette,
