@@ -32,6 +32,9 @@ const RESAMPLER_LEFT: i64 = 31;
 const RESAMPLER_RIGHT: i64 = 32;
 const RESAMPLER_CUTOFF_MARGIN: f64 = 0.985;
 const LIMITER_CEILING: f32 = 1.0;
+const UNDERRUN_LOG_INTERVAL: Duration = Duration::from_secs(5);
+#[cfg(windows)]
+const WINDOWS_OUTPUT_BUFFER_FRAMES: u32 = 4_096;
 
 #[cfg(windows)]
 struct AudioThreadPriorityGuard(windows::Win32::Foundation::HANDLE);
@@ -72,6 +75,39 @@ fn prioritize_audio_producer() -> Option<AudioThreadPriorityGuard> {
 #[cfg(not(windows))]
 fn prioritize_audio_producer() {}
 
+fn report_audio_underruns(
+    track_id: u64,
+    state: &PlaybackState,
+    events: &Sender<AudioEvent>,
+) {
+    let count = state.underruns.load(Ordering::Relaxed);
+    let message = format!(
+        "Aurora Music audio underruns: track_id={track_id}, count={count}\n"
+    );
+
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
+
+        let wide = message
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        unsafe {
+            OutputDebugStringW(PCWSTR::from_raw(wide.as_ptr()));
+        }
+    }
+
+    #[cfg(not(windows))]
+    eprintln!("{message}");
+
+    let _ = events.send(AudioEvent::UnderrunCount {
+        id: track_id,
+        count,
+    });
+}
+
 pub enum AudioCommand {
     Play {
         id: u64,
@@ -93,6 +129,10 @@ pub enum AudioEvent {
     Position {
         id: u64,
         seconds: f64,
+    },
+    UnderrunCount {
+        id: u64,
+        count: u64,
     },
     Playing {
         id: u64,
@@ -329,50 +369,21 @@ impl AudioOutput {
             return Err("The default audio device returned an invalid output format.".to_owned());
         }
 
-        // Use the device's own default format and buffer size. The decoder
-        // resamples to this exact rate/channel layout off the realtime thread.
+        // Keep the device's native format, but ask WASAPI for a less jitter-sensitive
+        // output period. Fall back to the host default if the device rejects it.
         let state = Arc::new(PlaybackState::new(sample_rate, channels));
-        let stream = match sample_format {
-            SampleFormat::I8 => {
-                build_typed_stream::<i8>(&device, &config, Arc::clone(&state))
-            }
-            SampleFormat::I16 => {
-                build_typed_stream::<i16>(&device, &config, Arc::clone(&state))
-            }
-            SampleFormat::I24 => {
-                build_typed_stream::<I24>(&device, &config, Arc::clone(&state))
-            }
-            SampleFormat::I32 => {
-                build_typed_stream::<i32>(&device, &config, Arc::clone(&state))
-            }
-            SampleFormat::I64 => {
-                build_typed_stream::<i64>(&device, &config, Arc::clone(&state))
-            }
-            SampleFormat::U8 => {
-                build_typed_stream::<u8>(&device, &config, Arc::clone(&state))
-            }
-            SampleFormat::U16 => {
-                build_typed_stream::<u16>(&device, &config, Arc::clone(&state))
-            }
-            SampleFormat::U32 => {
-                build_typed_stream::<u32>(&device, &config, Arc::clone(&state))
-            }
-            SampleFormat::U64 => {
-                build_typed_stream::<u64>(&device, &config, Arc::clone(&state))
-            }
-            SampleFormat::F32 => {
-                build_typed_stream::<f32>(&device, &config, Arc::clone(&state))
-            }
-            SampleFormat::F64 => {
-                build_typed_stream::<f64>(&device, &config, Arc::clone(&state))
-            }
-            other => {
-                return Err(format!(
-                    "The audio device uses an unsupported sample format ({other})."
-                ));
-            }
-        }
-        .map_err(|error| format!("Unable to create the audio output stream: {error}"))?;
+        #[cfg(windows)]
+        let stream_result = {
+            let mut buffered_config = config.clone();
+            buffered_config.buffer_size =
+                cpal::BufferSize::Fixed(WINDOWS_OUTPUT_BUFFER_FRAMES);
+            build_output_stream(&device, &buffered_config, sample_format, &state)
+                .or_else(|_| build_output_stream(&device, &config, sample_format, &state))
+        };
+        #[cfg(not(windows))]
+        let stream_result = build_output_stream(&device, &config, sample_format, &state);
+        let stream = stream_result
+            .map_err(|error| format!("Unable to create the audio output stream: {error}"))?;
 
         stream
             .play()
@@ -383,6 +394,30 @@ impl AudioOutput {
             state,
             stereo_available: channels >= 2,
         })
+    }
+}
+
+// CPAL's WASAPI backend boosts its render worker to TIME_CRITICAL; the decoder
+// producer has its own MMCSS Audio-task boost above.
+fn build_output_stream(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    sample_format: SampleFormat,
+    state: &Arc<PlaybackState>,
+) -> Result<Stream, cpal::BuildStreamError> {
+    match sample_format {
+        SampleFormat::I8 => build_typed_stream::<i8>(device, config, Arc::clone(state)),
+        SampleFormat::I16 => build_typed_stream::<i16>(device, config, Arc::clone(state)),
+        SampleFormat::I24 => build_typed_stream::<I24>(device, config, Arc::clone(state)),
+        SampleFormat::I32 => build_typed_stream::<i32>(device, config, Arc::clone(state)),
+        SampleFormat::I64 => build_typed_stream::<i64>(device, config, Arc::clone(state)),
+        SampleFormat::U8 => build_typed_stream::<u8>(device, config, Arc::clone(state)),
+        SampleFormat::U16 => build_typed_stream::<u16>(device, config, Arc::clone(state)),
+        SampleFormat::U32 => build_typed_stream::<u32>(device, config, Arc::clone(state)),
+        SampleFormat::U64 => build_typed_stream::<u64>(device, config, Arc::clone(state)),
+        SampleFormat::F32 => build_typed_stream::<f32>(device, config, Arc::clone(state)),
+        SampleFormat::F64 => build_typed_stream::<f64>(device, config, Arc::clone(state)),
+        _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
     }
 }
 
@@ -1377,6 +1412,7 @@ fn audio_worker(
     let mut is_playing = false;
     let mut has_terminal_error = false;
     let mut underrun_warning_sent = false;
+    let mut next_underrun_report = Instant::now();
 
     loop {
         let command = match commands.recv_timeout(POSITION_UPDATE_INTERVAL) {
@@ -1388,12 +1424,22 @@ fn audio_worker(
         if let Some(command) = command {
             match command {
                 AudioCommand::Play { id, path, volume } => {
+                    if producer.is_some() {
+                        if let Some(active_output) = output.as_ref() {
+                            report_audio_underruns(
+                                current_id,
+                                &active_output.state,
+                                &events,
+                            );
+                        }
+                    }
                     current_id = id;
                     duration = 0.0;
                     position_base = 0.0;
                     is_playing = true;
                     has_terminal_error = false;
                     underrun_warning_sent = false;
+                    next_underrun_report = Instant::now();
 
                     if let Some(old_producer) = producer.take() {
                         if let Some(old_output) = output.as_ref() {
@@ -1467,6 +1513,7 @@ fn audio_worker(
                 AudioCommand::Stop => {
                     is_playing = false;
                     if let Some(active_output) = output.as_ref() {
+                        report_audio_underruns(current_id, &active_output.state, &events);
                         active_output.state.paused.store(true, Ordering::Release);
                         if let Some(old_producer) = producer.take() {
                             old_producer.stop(&active_output.state);
@@ -1651,7 +1698,7 @@ fn audio_worker(
                 let _ = events.send(AudioEvent::Warning {
                     id: current_id,
                     message: format!(
-                        "Playback had audio buffer underruns ({count} callbacks) and paused briefly to refill. If it continues, check system load or try another output device."
+                        "Playback encountered {count} audio buffer underruns and rebuffered. If it continues, check system load or try another output device."
                     ),
                 });
             }
@@ -1661,6 +1708,7 @@ fn audio_worker(
                 && state.ring.len() == 0
                 && !has_terminal_error
             {
+                report_audio_underruns(current_id, state, &events);
                 state.paused.store(true, Ordering::Release);
                 if let Some(finished_producer) = producer.take() {
                     finished_producer.stop(state);
@@ -1685,6 +1733,14 @@ fn audio_worker(
             }
         }
 
+        let now = Instant::now();
+        if is_playing && now >= next_underrun_report {
+            if let Some(active_output) = output.as_ref() {
+                report_audio_underruns(current_id, &active_output.state, &events);
+            }
+            next_underrun_report = now + UNDERRUN_LOG_INTERVAL;
+        }
+
         ctx.request_repaint();
     }
 
@@ -1701,6 +1757,20 @@ fn audio_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn underrun_diagnostics_publish_counter_to_ui() {
+        let state = PlaybackState::new(48_000, 2);
+        state.underruns.store(2, Ordering::Relaxed);
+        let (events, received) = mpsc::channel();
+
+        report_audio_underruns(42, &state, &events);
+
+        assert!(matches!(
+            received.try_recv(),
+            Ok(AudioEvent::UnderrunCount { id: 42, count: 2 })
+        ));
+    }
 
     #[test]
     fn callback_zero_fills_and_reports_buffer_underrun() {
@@ -1767,6 +1837,7 @@ mod tests {
     #[test]
     fn prebuffer_silence_is_not_counted_as_an_underrun() {
         let state = PlaybackState::new(48_000, 2);
+        assert_eq!(state.prebuffer_samples, 33_600);
         state.paused.store(false, Ordering::Relaxed);
         let mut output = [1.0_f32; 16];
         render_output(&state, &mut output);
