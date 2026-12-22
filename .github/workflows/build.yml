@@ -68,6 +68,7 @@ jobs:
             "src/audio.rs",
             "src/library.rs",
             "src/media_controls.rs",
+            "src/script_text.rs",
             "src/theme.rs"
           )
 
@@ -156,6 +157,15 @@ jobs:
             Tee-Object -FilePath compiler-errors.log
 
           if ($LASTEXITCODE -ne 0) {
+            $errorBlocks = Select-String -Path "compiler-errors.log" `
+              -Pattern '^\s*error(?:\[[^]]+\])?:' `
+              -Context 0, 8 | Select-Object -First 10
+            foreach ($errorBlock in $errorBlocks) {
+              foreach ($line in @($errorBlock.Line) + @($errorBlock.Context.PostContext)) {
+                $message = $line -replace "%", "%25" -replace "`r", "%0D" -replace "`n", "%0A"
+                Write-Host "::error title=Rust compiler diagnostic::$message"
+              }
+            }
             Write-Host "::error::Rust source compilation failed."
             exit 1
           }
@@ -327,9 +337,28 @@ jobs:
           }
 
           $openCommand = (Get-Item -LiteralPath "HKCU:\Software\Classes\AuroraMusic.Audio\shell\open\command").GetValue("")
-          if ($openCommand -notmatch "Aurora-Music\.exe" -or $openCommand -notmatch "%1") {
-            Write-Host "::error::Aurora Music's file-open command is not registered correctly."
+          if ($openCommand -notmatch '"[^"]*Aurora-Music\.exe"\s+"%1"') {
+            Write-Host "::error::Aurora Music's quoted file-open command is not registered correctly."
             exit 1
+          }
+
+          $openVerb = Get-Item -LiteralPath "HKCU:\Software\Classes\AuroraMusic.Audio\shell\open"
+          if ($openVerb.GetValue("MultiSelectModel") -ne "Player") {
+            Write-Host "::error::Aurora Music does not register Explorer multi-select as one player launch."
+            exit 1
+          }
+
+          foreach ($extension in @(".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".oga", ".aiff", ".aif", ".mp4", ".alac", ".mka", ".mp2", ".mp1", ".caf", ".wave")) {
+            $openWithPath = "HKCU:\Software\Classes\$extension\OpenWithProgids"
+            $openWith = Get-Item -LiteralPath $openWithPath -ErrorAction SilentlyContinue
+            if ($null -eq $openWith) {
+              Write-Host "::error::Missing Open With registration key for $extension."
+              exit 1
+            }
+            if (!($openWith.GetValueNames() -contains "AuroraMusic.Audio")) {
+              Write-Host "::error::Missing Open With registration for $extension."
+              exit 1
+            }
           }
 
           $uninstallProcess = Start-Process `
@@ -356,6 +385,16 @@ jobs:
           if ((Test-Path "HKCU:\Software\Aurora Music\Capabilities") -or (Test-Path "HKCU:\Software\Classes\AuroraMusic.Audio")) {
             Write-Host "::error::Uninstaller left Aurora Music association keys behind."
             exit 1
+          }
+          foreach ($extension in @(".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".oga", ".aiff", ".aif", ".mp4", ".alac", ".mka", ".mp2", ".mp1", ".caf", ".wave")) {
+            $openWithPath = "HKCU:\Software\Classes\$extension\OpenWithProgids"
+            $openWith = Get-Item -LiteralPath $openWithPath -ErrorAction SilentlyContinue
+            if ($null -ne $openWith) {
+              if ($openWith.GetValueNames() -contains "AuroraMusic.Audio") {
+                Write-Host "::error::Uninstaller left an Open With registration for $extension."
+                exit 1
+              }
+            }
           }
 
           Write-Host "Install and uninstall smoke test passed." -ForegroundColor Green
