@@ -276,6 +276,8 @@ struct Aurora {
 
     duration: f64,
 
+    audio_underruns: u64,
+
     seek_preview: Option<f64>,
 
     muted: bool,
@@ -435,6 +437,8 @@ impl Aurora {
 
             duration: 0.0,
 
+            audio_underruns: 0,
+
             seek_preview: None,
 
             muted: false,
@@ -552,6 +556,7 @@ impl Aurora {
 
         self.position = 0.0;
         self.duration = duration;
+        self.audio_underruns = 0;
 
         self.playing = false;
         self.loading = true;
@@ -909,7 +914,12 @@ impl Aurora {
 
     fn change_page(&mut self, page: Page) {
         self.page = page;
-        self.search_open = self.search_open || !self.search.is_empty();
+        if page == Page::Home {
+            self.search_open = false;
+            self.search_focus_requested = false;
+        } else {
+            self.search_open = self.search_open || !self.search.is_empty();
+        }
         self.rebuild_visible();
     }
 
@@ -1001,6 +1011,13 @@ impl Aurora {
                     seconds,
                 } if id == self.playback_id => {
                     self.position = seconds;
+                }
+
+                AudioEvent::UnderrunCount {
+                    id,
+                    count,
+                } if id == self.playback_id => {
+                    self.audio_underruns = count;
                 }
 
                 AudioEvent::Playing {
@@ -1505,6 +1522,23 @@ impl Aurora {
                                     artist_limit,
                                     false,
                                 );
+                                let underrun_color = if self.audio_underruns == 0 {
+                                    colors.secondary
+                                } else {
+                                    Color32::from_rgb(235, 90, 90)
+                                };
+                                let _ = ui
+                                    .label(
+                                        RichText::new(format!(
+                                            "Underruns: {}",
+                                            self.audio_underruns
+                                        ))
+                                        .size(10.0)
+                                        .color(underrun_color),
+                                    )
+                                    .on_hover_text(
+                                        "Detected audio buffer underruns for this track; the count resets on track change. Zero means none were detected.",
+                                    );
                             } else {
                                 ui.strong("Aurora Music");
                                 if !compact {
@@ -1622,16 +1656,11 @@ impl Aurora {
             });
     }
 
-    fn search_toolbar(
-        &mut self,
-        ui: &mut egui::Ui,
-        colors: Palette,
-        always_open: bool,
-    ) {
+    fn search_toolbar(&mut self, ui: &mut egui::Ui, colors: Palette) {
         ui.horizontal_wrapped(|ui| {
             let search_clicked = theme::search_button(
                 ui,
-                self.search_open || always_open,
+                self.search_open || !self.search.trim().is_empty(),
                 colors,
             );
             if search_clicked {
@@ -1639,7 +1668,7 @@ impl Aurora {
                 self.search_focus_requested = true;
             }
 
-            if self.search_open || always_open {
+            if self.search_open {
                 let available_width = ui.available_width().max(1.0);
                 let search_width = available_width.min(230.0).max(80.0).min(available_width);
                 let response = ui.add_sized(
@@ -1672,7 +1701,7 @@ impl Aurora {
         ctx: &egui::Context,
         colors: Palette,
     ) {
-        // Keep search beside the page title so the library starts higher up.
+        // Keep the search control compact beside the page title; open the field on demand.
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new("Home")
@@ -1681,7 +1710,7 @@ impl Aurora {
                     .color(colors.text),
             );
             ui.add_space(8.0);
-            self.search_toolbar(ui, colors, true);
+            self.search_toolbar(ui, colors);
         });
 
         ui.add_space(8.0);
@@ -1737,7 +1766,7 @@ impl Aurora {
         };
 
         theme::heading(ui, title, colors);
-        self.search_toolbar(ui, colors, false);
+        self.search_toolbar(ui, colors);
         ui.add_space(6.0);
 
         ui.horizontal_wrapped(|ui| {
