@@ -1,5 +1,5 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, I24, SampleFormat, SizedSample, Stream, StreamConfig};
+use cpal::{FromSample, I24, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use symphonia::core::audio::{Channels, SampleBuffer};
 use symphonia::core::codecs::{
     CodecParameters, Decoder, DecoderOptions, CODEC_TYPE_NULL,
@@ -369,7 +369,7 @@ where
 /// an underrun rather than blocking the WASAPI/CPAL thread.
 fn render_output<T>(state: &PlaybackState, output: &mut [T])
 where
-    T: FromSample<f32>,
+    T: Sample + FromSample<f32>,
 {
     for sample in output.iter_mut() {
         *sample = T::from_sample(0.0);
