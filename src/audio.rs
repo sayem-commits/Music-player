@@ -1720,7 +1720,7 @@ mod tests {
 
     #[test]
     fn callback_rebuffers_after_underrun_without_dropping_queued_audio() {
-        let state = PlaybackState::new(48_000, 2);
+        let mut state = PlaybackState::new(48_000, 2);
         state.prebuffer_samples = 8;
         state.paused.store(false, Ordering::Relaxed);
         state.ring.push(&[0.1; 8]);
