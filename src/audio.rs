@@ -538,8 +538,7 @@ fn spawn_producer(
     })
 }
 
-struct DecodedPacket<'a> {
-    samples: &'a [f32],
+struct DecodedPacket {
     sample_rate: u32,
     channels: Channels,
 }
@@ -606,7 +605,11 @@ impl MediaDecoder {
         })
     }
 
-    fn next_decoded_packet(&mut self) -> Result<Option<DecodedPacket<'_>>, String> {
+    fn next_decoded_packet(
+        &mut self,
+        samples: &mut Vec<f32>,
+    ) -> Result<Option<DecodedPacket>, String> {
+        samples.clear();
         loop {
             let packet = match self.format.next_packet() {
                 Ok(packet) => packet,
@@ -671,8 +674,8 @@ impl MediaDecoder {
             let start_sample = start_frame * channels;
             let end_sample = end_frame * channels;
 
+            samples.extend_from_slice(&decoded_samples[start_sample..end_sample]);
             return Ok(Some(DecodedPacket {
-                samples: &decoded_samples[start_sample..end_sample],
                 sample_rate: spec.rate,
                 channels: spec.channels,
             }));
@@ -1128,6 +1131,7 @@ fn producer_worker(
 
     let mut channel_mapper: Option<ChannelMapper> = None;
     let mut resampler: Option<SincResampler> = None;
+    let mut decoded_samples = Vec::new();
     let mut mapped = Vec::new();
     let mut pending_output = Vec::new();
     let mut pending_offset = 0;
@@ -1239,12 +1243,12 @@ fn producer_worker(
             continue;
         }
 
-        match media.next_decoded_packet() {
+        match media.next_decoded_packet(&mut decoded_samples) {
             Ok(Some(packet)) => {
                 let mapper = channel_mapper.get_or_insert_with(|| {
                     ChannelMapper::new(packet.channels, state.channels)
                 });
-                if packet.samples.is_empty() || mapper.source_roles.is_empty() {
+                if decoded_samples.is_empty() || mapper.source_roles.is_empty() {
                     continue;
                 }
 
@@ -1255,7 +1259,7 @@ fn producer_worker(
                     });
                 }
 
-                mapper.map_interleaved(packet.samples, &mut mapped);
+                mapper.map_interleaved(&decoded_samples, &mut mapped);
                 if mapped.is_empty() {
                     continue;
                 }
