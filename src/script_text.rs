@@ -344,7 +344,7 @@ impl ScriptTextCache {
         let height = (max_y.ceil() - top + 2.0).clamp(1.0, 512.0) as usize;
         let mut image = egui::ColorImage::new(
             [width, height],
-            vec![Color32::TRANSPARENT; width * height],
+            Color32::TRANSPARENT,
         );
 
         for outline in outlines {
