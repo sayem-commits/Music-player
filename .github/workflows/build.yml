@@ -157,12 +157,14 @@ jobs:
             Tee-Object -FilePath compiler-errors.log
 
           if ($LASTEXITCODE -ne 0) {
-            $diagnostics = Get-Content "compiler-errors.log" |
-              Select-String -Pattern '^\s*error(?:\[[^]]+\])?:' |
-              Select-Object -First 10
-            foreach ($diagnostic in $diagnostics) {
-              $message = $diagnostic.Line -replace "%", "%25" -replace "`r", "%0D" -replace "`n", "%0A"
-              Write-Host "::error title=Rust compiler diagnostic::$message"
+            $errorBlocks = Select-String -Path "compiler-errors.log" `
+              -Pattern '^\s*error(?:\[[^]]+\])?:' `
+              -Context 0, 8 | Select-Object -First 10
+            foreach ($errorBlock in $errorBlocks) {
+              foreach ($line in @($errorBlock.Line) + @($errorBlock.Context.PostContext)) {
+                $message = $line -replace "%", "%25" -replace "`r", "%0D" -replace "`n", "%0A"
+                Write-Host "::error title=Rust compiler diagnostic::$message"
+              }
             }
             Write-Host "::error::Rust source compilation failed."
             exit 1
