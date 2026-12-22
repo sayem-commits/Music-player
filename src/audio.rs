@@ -22,16 +22,55 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const POSITION_UPDATE_INTERVAL: Duration = Duration::from_millis(50);
-const BUFFER_SECONDS: usize = 2;
+const BUFFER_SECONDS: usize = 4;
 const PREBUFFER_MILLISECONDS: usize = 350;
-const FADE_IN_MILLISECONDS: usize = 8;
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 const PRODUCER_WAIT: Duration = Duration::from_millis(2);
-const RESAMPLER_TAPS: usize = 32;
+const RESAMPLER_TAPS: usize = 64;
 const RESAMPLER_PHASES: usize = 1024;
-const RESAMPLER_LEFT: i64 = 15;
-const RESAMPLER_RIGHT: i64 = 16;
-const LIMITER_KNEE: f32 = 0.95;
+const RESAMPLER_LEFT: i64 = 31;
+const RESAMPLER_RIGHT: i64 = 32;
+const RESAMPLER_CUTOFF_MARGIN: f64 = 0.985;
+const LIMITER_CEILING: f32 = 1.0;
+
+#[cfg(windows)]
+struct AudioThreadPriorityGuard(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for AudioThreadPriorityGuard {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::AvRevertMmThreadCharacteristics;
+
+        let _ = unsafe { AvRevertMmThreadCharacteristics(self.0) };
+    }
+}
+
+#[cfg(windows)]
+fn prioritize_audio_producer() -> Option<AudioThreadPriorityGuard> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Threading::{
+        AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority, AVRT_PRIORITY_HIGH,
+    };
+
+    // MMCSS's Audio task protects decoding/resampling from ordinary background
+    // work without promoting the decoder to process-wide real-time priority.
+    const AUDIO_TASK_NAME: [u16; 6] = [
+        b'A' as u16,
+        b'u' as u16,
+        b'd' as u16,
+        b'i' as u16,
+        b'o' as u16,
+        0,
+    ];
+    let mut task_index = 0;
+    let task_name = PCWSTR::from_raw(AUDIO_TASK_NAME.as_ptr());
+    let handle = unsafe { AvSetMmThreadCharacteristicsW(task_name, &mut task_index) }.ok()?;
+    let _ = unsafe { AvSetMmThreadPriority(handle, AVRT_PRIORITY_HIGH) };
+    Some(AudioThreadPriorityGuard(handle))
+}
+
+#[cfg(not(windows))]
+fn prioritize_audio_producer() {}
 
 pub enum AudioCommand {
     Play {
@@ -387,17 +426,26 @@ where
     }
 
     let producer_done = state.producer_done.load(Ordering::Acquire);
+    let queued_samples = state.ring.len();
     if !state.output_armed.load(Ordering::Relaxed)
-        && state.ring.len() < state.prebuffer_samples
+        && queued_samples < state.prebuffer_samples
         && !producer_done
     {
         return;
     }
     state.output_armed.store(true, Ordering::Relaxed);
 
+    // Never emit a partly filled callback: keep queued audio intact, output one
+    // silent block, then prebuffer again instead of creating a sharp sample gap.
+    if queued_samples < output.len() && !state.producer_done.load(Ordering::Acquire) {
+        state.underruns.fetch_add(1, Ordering::Relaxed);
+        state.output_armed.store(false, Ordering::Release);
+        return;
+    }
+
     let volume = f32::from_bits(state.volume_bits.load(Ordering::Relaxed));
     let samples_read = state.ring.read_map_into(output, |sample| {
-        T::from_sample(soft_limit(sample * volume))
+        T::from_sample(clamp_output_sample(sample * volume))
     });
 
     if samples_read != 0 && state.channels != 0 {
@@ -406,28 +454,15 @@ where
             Ordering::Relaxed,
         );
     }
-
-    if samples_read < output.len()
-        && !state.producer_done.load(Ordering::Acquire)
-    {
-        state.underruns.fetch_add(1, Ordering::Relaxed);
-    }
 }
 
-fn soft_limit(sample: f32) -> f32 {
-    if !sample.is_finite() {
-        return 0.0;
+/// Preserve in-range audio exactly; clamp only overs that would clip the device.
+fn clamp_output_sample(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-LIMITER_CEILING, LIMITER_CEILING)
+    } else {
+        0.0
     }
-
-    let magnitude = sample.abs();
-    if magnitude <= LIMITER_KNEE {
-        return sample;
-    }
-
-    let range = 1.0 - LIMITER_KNEE;
-    let t = ((magnitude - LIMITER_KNEE) / range).clamp(0.0, 1.0);
-    let shaped = t + t * t - t * t * t;
-    sample.signum() * (LIMITER_KNEE + range * shaped)
 }
 
 fn flush_output_ring(state: &PlaybackState) -> bool {
@@ -504,7 +539,6 @@ fn spawn_producer(
 }
 
 struct DecodedPacket {
-    samples: Vec<f32>,
     sample_rate: u32,
     channels: Channels,
 }
@@ -571,7 +605,11 @@ impl MediaDecoder {
         })
     }
 
-    fn next_decoded_packet(&mut self) -> Result<Option<DecodedPacket>, String> {
+    fn next_decoded_packet(
+        &mut self,
+        samples: &mut Vec<f32>,
+    ) -> Result<Option<DecodedPacket>, String> {
+        samples.clear();
         loop {
             let packet = match self.format.next_packet() {
                 Ok(packet) => packet,
@@ -611,11 +649,11 @@ impl MediaDecoder {
             }
 
             let required_samples = decoded.capacity().saturating_mul(channels);
-            if self
-                .sample_buffer
-                .as_ref()
-                .map_or(true, |buffer| buffer.capacity() < required_samples)
-            {
+            let sample_buffer_needs_resize = match self.sample_buffer.as_ref() {
+                Some(buffer) => buffer.capacity() < required_samples,
+                None => true,
+            };
+            if sample_buffer_needs_resize {
                 self.sample_buffer = Some(SampleBuffer::<f32>::new(
                     decoded.capacity() as u64,
                     spec,
@@ -636,8 +674,8 @@ impl MediaDecoder {
             let start_sample = start_frame * channels;
             let end_sample = end_frame * channels;
 
+            samples.extend_from_slice(&decoded_samples[start_sample..end_sample]);
             return Ok(Some(DecodedPacket {
-                samples: decoded_samples[start_sample..end_sample].to_vec(),
                 sample_rate: spec.rate,
                 channels: spec.channels,
             }));
@@ -682,6 +720,7 @@ struct ChannelMapper {
     source_roles: Vec<Channels>,
     output_roles: Vec<Channels>,
     output_channels: usize,
+    mapped_frame: Vec<f32>,
 }
 
 impl ChannelMapper {
@@ -692,10 +731,11 @@ impl ChannelMapper {
             source_roles,
             output_roles,
             output_channels,
+            mapped_frame: vec![0.0_f32; output_channels],
         }
     }
 
-    fn map_interleaved(&self, source: &[f32], output: &mut Vec<f32>) {
+    fn map_interleaved(&mut self, source: &[f32], output: &mut Vec<f32>) {
         output.clear();
         if self.output_channels == 0 || self.source_roles.is_empty() {
             return;
@@ -704,20 +744,29 @@ impl ChannelMapper {
         let input_channels = self.source_roles.len();
         let frames = source.len() / input_channels;
         output.reserve(frames.saturating_mul(self.output_channels));
-        let mut mapped_frame = vec![0.0_f32; self.output_channels];
 
         for frame in source.chunks_exact(input_channels) {
-            self.map_frame(frame, &mut mapped_frame);
-            output.extend_from_slice(&mapped_frame);
+            Self::map_frame(
+                &self.source_roles,
+                &self.output_roles,
+                frame,
+                &mut self.mapped_frame,
+            );
+            output.extend_from_slice(&self.mapped_frame);
         }
     }
 
-    fn map_frame(&self, source: &[f32], output: &mut [f32]) {
+    fn map_frame(
+        source_roles: &[Channels],
+        output_roles: &[Channels],
+        source: &[f32],
+        output: &mut [f32],
+    ) {
         output.fill(0.0);
         if output.len() == 1 {
             let mut sum = 0.0_f32;
             let mut total_weight = 0.0_f32;
-            for (index, role) in self.source_roles.iter().enumerate() {
+            for (index, role) in source_roles.iter().enumerate() {
                 let weight = mono_weight(*role);
                 sum += source[index] * weight;
                 total_weight += weight;
@@ -729,13 +778,13 @@ impl ChannelMapper {
         }
 
         if output.len() == 2 {
-            if self.source_roles.len() == 1 {
+            if source_roles.len() == 1 {
                 output[0] = source[0];
                 output[1] = source[0];
                 return;
             }
 
-            for (index, role) in self.source_roles.iter().enumerate() {
+            for (index, role) in source_roles.iter().enumerate() {
                 let sample = source[index];
                 match *role {
                     value if value == Channels::FRONT_LEFT => output[0] += sample,
@@ -762,7 +811,7 @@ impl ChannelMapper {
             return;
         }
 
-        if self.source_roles.len() == 1 {
+        if source_roles.len() == 1 {
             output[0] = source[0];
             if output.len() > 1 {
                 output[1] = source[0];
@@ -770,10 +819,9 @@ impl ChannelMapper {
             return;
         }
 
-        if self.output_roles.len() == output.len() {
-            for (input_index, source_role) in self.source_roles.iter().enumerate() {
-                if let Some(output_index) = self
-                    .output_roles
+        if output_roles.len() == output.len() {
+            for (input_index, source_role) in source_roles.iter().enumerate() {
+                if let Some(output_index) = output_roles
                     .iter()
                     .position(|output_role| output_role == source_role)
                 {
@@ -1028,7 +1076,7 @@ impl SincResampler {
 
 fn make_sinc_coefficients(input_rate: u32, output_rate: u32) -> Vec<f32> {
     let rate_ratio = (f64::from(output_rate) / f64::from(input_rate)).min(1.0);
-    let cutoff_twice = rate_ratio * 0.94;
+    let cutoff_twice = rate_ratio * RESAMPLER_CUTOFF_MARGIN;
     let mut coefficients = vec![0.0_f32; RESAMPLER_PHASES * RESAMPLER_TAPS];
 
     for phase in 0..RESAMPLER_PHASES {
@@ -1070,6 +1118,7 @@ fn producer_worker(
     commands: Receiver<ProducerCommand>,
     events: Sender<ProducerEvent>,
 ) {
+    let _audio_thread_priority = prioritize_audio_producer();
     let mut media = match MediaDecoder::open(&path) {
         Ok(media) => media,
         Err(message) => {
@@ -1078,19 +1127,16 @@ fn producer_worker(
             return;
         }
     };
+    let track_duration = media.duration;
 
     let mut channel_mapper: Option<ChannelMapper> = None;
     let mut resampler: Option<SincResampler> = None;
+    let mut decoded_samples = Vec::new();
+    let mut mapped = Vec::new();
     let mut pending_output = Vec::new();
     let mut pending_offset = 0;
     let mut has_started = false;
     let mut is_paused = false;
-    let fade_in_frames = (state.sample_rate as usize)
-        .saturating_mul(FADE_IN_MILLISECONDS)
-        .checked_div(1_000)
-        .unwrap_or(0)
-        .max(1);
-    let mut fade_in_remaining = fade_in_frames;
     let mut reached_eof = false;
     let mut eof_flushed = false;
 
@@ -1104,8 +1150,6 @@ fn producer_worker(
             &mut is_paused,
             &mut reached_eof,
             &mut eof_flushed,
-            &mut fade_in_remaining,
-            fade_in_frames,
             &state,
         ) {
             break;
@@ -1123,8 +1167,6 @@ fn producer_worker(
                         &mut is_paused,
                         &mut reached_eof,
                         &mut eof_flushed,
-                        &mut fade_in_remaining,
-                        fade_in_frames,
                         &state,
                     ) {
                         break;
@@ -1154,8 +1196,6 @@ fn producer_worker(
                         &mut is_paused,
                         &mut reached_eof,
                         &mut eof_flushed,
-                        &mut fade_in_remaining,
-                        fade_in_frames,
                         &state,
                     ) {
                         break;
@@ -1175,12 +1215,6 @@ fn producer_worker(
                 if let Some(resampler) = resampler.as_mut() {
                     resampler.process(true, &mut pending_output);
                 }
-                apply_fade_in(
-                    &mut pending_output,
-                    state.channels,
-                    &mut fade_in_remaining,
-                    fade_in_frames,
-                );
                 eof_flushed = true;
                 if !pending_output.is_empty() {
                     continue;
@@ -1198,8 +1232,6 @@ fn producer_worker(
                         &mut is_paused,
                         &mut reached_eof,
                         &mut eof_flushed,
-                        &mut fade_in_remaining,
-                        fade_in_frames,
                         &state,
                     ) {
                         break;
@@ -1211,24 +1243,23 @@ fn producer_worker(
             continue;
         }
 
-        match media.next_decoded_packet() {
+        match media.next_decoded_packet(&mut decoded_samples) {
             Ok(Some(packet)) => {
                 let mapper = channel_mapper.get_or_insert_with(|| {
                     ChannelMapper::new(packet.channels, state.channels)
                 });
-                if packet.samples.is_empty() || mapper.source_roles.is_empty() {
+                if decoded_samples.is_empty() || mapper.source_roles.is_empty() {
                     continue;
                 }
 
                 if !has_started {
                     has_started = true;
                     let _ = events.send(ProducerEvent::Started {
-                        duration: media.duration,
+                        duration: track_duration,
                     });
                 }
 
-                let mut mapped = Vec::new();
-                mapper.map_interleaved(&packet.samples, &mut mapped);
+                mapper.map_interleaved(&decoded_samples, &mut mapped);
                 if mapped.is_empty() {
                     continue;
                 }
@@ -1238,12 +1269,6 @@ fn producer_worker(
                 });
                 converter.append(&mapped);
                 converter.process(false, &mut pending_output);
-                apply_fade_in(
-                    &mut pending_output,
-                    state.channels,
-                    &mut fade_in_remaining,
-                    fade_in_frames,
-                );
             }
             Ok(None) => {
                 reached_eof = true;
@@ -1275,8 +1300,6 @@ fn process_producer_commands(
     is_paused: &mut bool,
     reached_eof: &mut bool,
     eof_flushed: &mut bool,
-    fade_in_remaining: &mut usize,
-    fade_in_frames: usize,
     state: &PlaybackState,
 ) -> bool {
     loop {
@@ -1291,8 +1314,6 @@ fn process_producer_commands(
                     is_paused,
                     reached_eof,
                     eof_flushed,
-                    fade_in_remaining,
-                    fade_in_frames,
                     state,
                 ) {
                     return false;
@@ -1313,8 +1334,6 @@ fn handle_producer_command(
     is_paused: &mut bool,
     reached_eof: &mut bool,
     eof_flushed: &mut bool,
-    fade_in_remaining: &mut usize,
-    fade_in_frames: usize,
     state: &PlaybackState,
 ) -> bool {
     match command {
@@ -1337,37 +1356,12 @@ fn handle_producer_command(
                 state.producer_done.store(false, Ordering::Release);
                 *reached_eof = false;
                 *eof_flushed = false;
-                *fade_in_remaining = fade_in_frames;
             }
             let _ = reply.send(result);
         }
         ProducerCommand::Shutdown => return false,
     }
     true
-}
-
-
-fn apply_fade_in(
-    samples: &mut [f32],
-    channels: usize,
-    remaining_frames: &mut usize,
-    fade_frames: usize,
-) {
-    if channels == 0 || *remaining_frames == 0 || fade_frames == 0 {
-        return;
-    }
-
-    for frame in samples.chunks_mut(channels) {
-        if *remaining_frames == 0 {
-            break;
-        }
-        let completed = fade_frames.saturating_sub(*remaining_frames) + 1;
-        let gain = completed as f32 / fade_frames as f32;
-        for sample in frame {
-            *sample *= gain;
-        }
-        *remaining_frames -= 1;
-    }
 }
 
 fn audio_worker(
@@ -1657,7 +1651,7 @@ fn audio_worker(
                 let _ = events.send(AudioEvent::Warning {
                     id: current_id,
                     message: format!(
-                        "Audio buffer underruns were detected ({count} callbacks). Close heavy background apps or try another output device."
+                        "Playback had audio buffer underruns ({count} callbacks) and paused briefly to refill. If it continues, check system load or try another output device."
                     ),
                 });
             }
@@ -1715,16 +1709,59 @@ mod tests {
         state.output_armed.store(true, Ordering::Relaxed);
         assert_eq!(state.ring.push(&[0.25, -0.25, 1.2, -1.2]), 4);
 
-        let mut output = [0.0_f32; 8];
+        let mut output = [1.0_f32; 8];
         render_output(&state, &mut output);
 
-        assert!((output[0] - 0.25).abs() < 0.0001);
-        assert!((output[1] + 0.25).abs() < 0.0001);
-        assert!(output[2] <= 1.0 && output[2] > 0.95);
-        assert!(output[3] >= -1.0 && output[3] < -0.95);
-        assert_eq!(&output[4..], &[0.0; 4]);
+        assert_eq!(output, [0.0; 8]);
+        assert_eq!(state.ring.len(), 4);
         assert_eq!(state.underruns.load(Ordering::Relaxed), 1);
-        assert_eq!(state.consumed_frames.load(Ordering::Relaxed), 2);
+        assert_eq!(state.consumed_frames.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn callback_rebuffers_after_underrun_without_dropping_queued_audio() {
+        let mut state = PlaybackState::new(48_000, 2);
+        state.prebuffer_samples = 8;
+        state.paused.store(false, Ordering::Relaxed);
+        state.ring.push(&[0.1; 8]);
+
+        let mut output = [0.0_f32; 8];
+        render_output(&state, &mut output);
+        assert_eq!(output, [0.1; 8]);
+
+        state.ring.push(&[0.75, -0.75]);
+        output.fill(1.0);
+        render_output(&state, &mut output);
+        assert_eq!(output, [0.0; 8]);
+        assert_eq!(state.ring.len(), 2);
+        assert_eq!(state.underruns.load(Ordering::Relaxed), 1);
+        assert!(!state.output_armed.load(Ordering::Relaxed));
+
+        state.ring.push(&[0.5; 6]);
+        render_output(&state, &mut output);
+        assert_eq!(output, [0.75, -0.75, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+        assert_eq!(state.underruns.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn output_clamp_does_not_change_samples_within_full_scale() {
+        for sample in [-1.0, -0.99, -0.5, 0.0, 0.5, 0.99, 1.0] {
+            assert_eq!(clamp_output_sample(sample), sample);
+        }
+        assert_eq!(clamp_output_sample(1.25), 1.0);
+        assert_eq!(clamp_output_sample(-1.25), -1.0);
+        assert_eq!(clamp_output_sample(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn same_rate_resampling_preserves_samples_exactly() {
+        let input = [0.0, 0.25, -0.75, 0.99, -1.0, 0.125];
+        let mut resampler = SincResampler::new(48_000, 48_000, 2);
+        resampler.append(&input);
+        let mut output = Vec::new();
+        resampler.process(false, &mut output);
+
+        assert_eq!(output, input);
     }
 
     #[test]
@@ -1764,8 +1801,38 @@ mod tests {
     }
 
     #[test]
+    fn sinc_resampler_preserves_high_audio_band_when_upsampling() {
+        let mut resampler = SincResampler::new(44_100, 48_000, 1);
+        let input = (0..4_410)
+            .map(|frame| {
+                let time = frame as f32 / 44_100.0;
+                (time * 20_000.0 * std::f32::consts::TAU).sin() * 0.5
+            })
+            .collect::<Vec<_>>();
+        let mut output = Vec::new();
+        for chunk in input.chunks(441) {
+            resampler.append(chunk);
+            let mut converted = Vec::new();
+            resampler.process(false, &mut converted);
+            output.extend(converted);
+        }
+        let mut tail = Vec::new();
+        resampler.process(true, &mut tail);
+        output.extend(tail);
+
+        let settled = &output[256..output.len() - 256];
+        let rms = (settled
+            .iter()
+            .map(|sample| f64::from(*sample).powi(2))
+            .sum::<f64>()
+            / settled.len() as f64)
+            .sqrt();
+        assert!((rms - 0.5 / 2.0_f64.sqrt()).abs() < 0.01);
+    }
+
+    #[test]
     fn mono_audio_is_duplicated_for_stereo_output() {
-        let mapper = ChannelMapper::new(Channels::FRONT_LEFT, 2);
+        let mut mapper = ChannelMapper::new(Channels::FRONT_LEFT, 2);
         let mut output = Vec::new();
         mapper.map_interleaved(&[0.3, -0.2], &mut output);
 
