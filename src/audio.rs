@@ -646,11 +646,11 @@ impl MediaDecoder {
             }
 
             let required_samples = decoded.capacity().saturating_mul(channels);
-            if self
-                .sample_buffer
-                .as_ref()
-                .map_or(true, |buffer| buffer.capacity() < required_samples)
-            {
+            let sample_buffer_needs_resize = match self.sample_buffer.as_ref() {
+                Some(buffer) => buffer.capacity() < required_samples,
+                None => true,
+            };
+            if sample_buffer_needs_resize {
                 self.sample_buffer = Some(SampleBuffer::<f32>::new(
                     decoded.capacity() as u64,
                     spec,
