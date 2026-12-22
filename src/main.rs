@@ -6,6 +6,7 @@
 mod audio;
 mod library;
 mod media_controls;
+mod script_text;
 mod theme;
 
 use audio::{
@@ -51,6 +52,7 @@ use eframe::egui::{
 use rand::seq::SliceRandom;
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use std::sync::mpsc::{
@@ -81,13 +83,43 @@ fn application_icon() -> egui::IconData {
     }
 }
 
-fn main() -> eframe::Result<()> {
-    let startup_files = std::env::args_os()
-        .skip(1)
+fn startup_audio_paths(args: impl IntoIterator<Item = OsString>) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+
+    args.into_iter()
         .map(PathBuf::from)
         .filter(|path| path.is_file() && is_audio(path))
         .map(|path| path.canonicalize().unwrap_or(path))
-        .collect::<Vec<_>>();
+        .filter(|path| seen.insert(path.clone()))
+        .collect()
+}
+
+#[cfg(windows)]
+fn open_windows_default_apps_settings() -> Result<(), String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let result = unsafe {
+        ShellExecuteW(
+            windows::Win32::Foundation::HWND::default(),
+            w!("open"),
+            w!("ms-settings:defaultapps"),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+
+    if result.0 as usize <= 32 {
+        Err("Windows could not open Default apps settings. Open Settings → Apps → Default apps manually.".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let startup_files = startup_audio_paths(std::env::args_os().skip(1));
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -210,6 +242,8 @@ struct Aurora {
 
     artwork: Option<egui::TextureHandle>,
 
+    script_text_cache: script_text::ScriptTextCache,
+
     page: Page,
 
     sort_mode: SortMode,
@@ -217,6 +251,8 @@ struct Aurora {
     search: String,
 
     search_open: bool,
+
+    search_focus_requested: bool,
 
     visible: Vec<usize>,
 
@@ -261,6 +297,30 @@ struct Aurora {
     sleep_deadline: Option<Instant>,
 
     sleep_timer_expired: bool,
+}
+
+fn metadata_label(
+    cache: &mut script_text::ScriptTextCache,
+    ui: &mut egui::Ui,
+    text: &str,
+    font_size: f32,
+    color: Color32,
+    maximum_graphemes: usize,
+    strong: bool,
+) {
+    let max_width = ui.available_width().max(1.0);
+    if cache.label(ui, text, font_size, color, max_width) {
+        return;
+    }
+
+    let rich_text = RichText::new(shorten(text, maximum_graphemes))
+        .size(font_size)
+        .color(color);
+    if strong {
+        ui.label(rich_text.strong());
+    } else {
+        ui.label(rich_text);
+    }
 }
 
 impl Aurora {
@@ -341,6 +401,8 @@ impl Aurora {
 
             artwork: None,
 
+            script_text_cache: script_text::ScriptTextCache::new(),
+
             page: Page::Home,
 
             sort_mode: SortMode::Added,
@@ -348,6 +410,8 @@ impl Aurora {
             search: String::new(),
 
             search_open: false,
+
+            search_focus_requested: false,
 
             visible,
 
@@ -845,10 +909,7 @@ impl Aurora {
 
     fn change_page(&mut self, page: Page) {
         self.page = page;
-
-        self.search.clear();
-        self.search_open = false;
-
+        self.search_open = self.search_open || !self.search.is_empty();
         self.rebuild_visible();
     }
 
@@ -1147,6 +1208,16 @@ impl Aurora {
         }) {
             self.open_dialog(false, ctx);
         }
+
+        if ctx.input(|i| {
+            i.modifiers.command
+                && i.key_pressed(egui::Key::F)
+        }) {
+            self.page = Page::Library;
+            self.search_open = true;
+            self.search_focus_requested = true;
+            self.rebuild_visible();
+        }
     }
 
     fn sidebar(
@@ -1154,8 +1225,9 @@ impl Aurora {
         ctx: &egui::Context,
         colors: Palette,
     ) {
-        let width = 78.0;
-        let margin = 8.0;
+        let narrow = ctx.screen_rect().width() < 600.0;
+        let width = if narrow { 64.0 } else { 78.0 };
+        let margin = if narrow { 4.0 } else { 8.0 };
 
         egui::SidePanel::left("navigation")
             .exact_width(width)
@@ -1415,15 +1487,23 @@ impl Aurora {
                                 let title_limit = if compact { 15 } else { 25 };
                                 let artist_limit = if compact { 17 } else { 28 };
 
-                                ui.label(
-                                    RichText::new(shorten(&track.title, title_limit))
-                                        .size(if compact { 13.0 } else { 15.0 })
-                                        .strong(),
+                                metadata_label(
+                                    &mut self.script_text_cache,
+                                    ui,
+                                    &track.title,
+                                    if compact { 13.0 } else { 15.0 },
+                                    colors.text,
+                                    title_limit,
+                                    true,
                                 );
-                                ui.label(
-                                    RichText::new(shorten(&track.artist, artist_limit))
-                                        .size(12.0)
-                                        .color(colors.secondary),
+                                metadata_label(
+                                    &mut self.script_text_cache,
+                                    ui,
+                                    &track.artist,
+                                    12.0,
+                                    colors.secondary,
+                                    artist_limit,
+                                    false,
                                 );
                             } else {
                                 ui.strong("Aurora Music");
@@ -1542,6 +1622,41 @@ impl Aurora {
             });
     }
 
+    fn search_toolbar(&mut self, ui: &mut egui::Ui, colors: Palette) {
+        ui.horizontal_wrapped(|ui| {
+            let search_clicked = theme::search_button(ui, self.search_open, colors);
+            if search_clicked {
+                self.search_open = true;
+                self.search_focus_requested = true;
+            }
+
+            if self.search_open {
+                let available_width = ui.available_width().max(1.0);
+                let search_width = available_width.min(230.0).max(80.0).min(available_width);
+                let response = ui.add_sized(
+                    [search_width, 36.0],
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("Search songs, artists, or albums"),
+                );
+
+                if search_clicked || self.search_focus_requested {
+                    response.request_focus();
+                    self.search_focus_requested = false;
+                }
+                if response.changed() {
+                    self.rebuild_visible();
+                }
+
+                if theme::clear_search_button(ui, colors) {
+                    self.search.clear();
+                    self.search_open = false;
+                    self.search_focus_requested = false;
+                    self.rebuild_visible();
+                }
+            }
+        });
+    }
+
     fn home(
         &mut self,
         ui: &mut egui::Ui,
@@ -1554,8 +1669,11 @@ impl Aurora {
             colors,
         );
 
+        self.search_toolbar(ui, colors);
+        ui.add_space(8.0);
+
         theme::compact_card(ui, colors, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 theme::artwork(
                     ui,
                     self.artwork.as_ref(),
@@ -1579,20 +1697,24 @@ impl Aurora {
                         let track =
                             &self.state.tracks[index];
 
-                        ui.label(
-                            RichText::new(
-                                shorten(&track.title, 40),
-                            )
-                            .size(21.0)
-                            .strong(),
+                        metadata_label(
+                            &mut self.script_text_cache,
+                            ui,
+                            &track.title,
+                            21.0,
+                            colors.text,
+                            40,
+                            true,
                         );
 
-                        ui.label(
-                            RichText::new(
-                                shorten(&track.artist, 48),
-                            )
-                            .size(14.0)
-                            .color(colors.secondary),
+                        metadata_label(
+                            &mut self.script_text_cache,
+                            ui,
+                            &track.artist,
+                            14.0,
+                            colors.secondary,
+                            48,
+                            false,
                         );
 
                         ui.add_space(6.0);
@@ -1626,27 +1748,17 @@ impl Aurora {
 
                         ui.add_space(7.0);
 
-                        ui.horizontal(|ui| {
-                            if theme::primary_button(
-                                ui,
-                                "Add Music",
-                                colors,
-                            ) {
-                                self.open_dialog(
-                                    false,
-                                    ctx,
-                                );
+                        ui.horizontal_wrapped(|ui| {
+                            if theme::primary_button(ui, "Add Music", colors) {
+                                self.open_dialog(false, ctx);
                             }
 
-                            if ui.button(
-                                "Open Folder",
-                            )
-                            .clicked()
-                            {
-                                self.open_dialog(
-                                    true,
-                                    ctx,
-                                );
+                            if ui.button("Open Folder").clicked() {
+                                self.open_dialog(true, ctx);
+                            }
+
+                            if ui.button("Browse Library").clicked() {
+                                self.change_page(Page::Library);
                             }
                         });
                     }
@@ -1656,35 +1768,29 @@ impl Aurora {
 
         ui.add_space(10.0);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new("Your Music")
                     .size(21.0)
                     .strong(),
             );
 
-            ui.with_layout(
-                egui::Layout::right_to_left(
-                    egui::Align::Center,
-                ),
-                |ui| {
-                    if theme::primary_button(
-                        ui,
-                        "Play All",
-                        colors,
-                    ) {
-                        self.play_all();
-                    }
+            let count = if self.search.trim().is_empty() {
+                format!("{} songs", self.state.tracks.len())
+            } else {
+                format!("{} of {} songs", self.visible.len(), self.state.tracks.len())
+            };
+            ui.label(RichText::new(count).color(colors.secondary));
 
-                    ui.label(
-                        RichText::new(format!(
-                            "{} songs",
-                            self.state.tracks.len()
-                        ))
-                        .color(colors.secondary),
-                    );
-                },
-            );
+            if theme::primary_button(ui, "Play All", colors) {
+                self.play_all();
+            }
+            if ui.button("Browse Library").clicked() {
+                self.change_page(Page::Library);
+            }
+            if ui.button("Favorites").clicked() {
+                self.change_page(Page::Favorites);
+            }
         });
 
         ui.add_space(12.0);
@@ -1709,38 +1815,10 @@ impl Aurora {
         };
 
         theme::heading(ui, title, colors);
+        self.search_toolbar(ui, colors);
+        ui.add_space(6.0);
 
         ui.horizontal_wrapped(|ui| {
-            let search_clicked = theme::search_button(
-                ui,
-                self.search_open,
-                colors,
-            );
-            if search_clicked {
-                self.search_open = true;
-            }
-
-            if self.search_open {
-                let search_width = ui.available_width().min(230.0).max(120.0);
-                let response = ui.add_sized(
-                    [search_width, 36.0],
-                    egui::TextEdit::singleline(&mut self.search),
-                );
-                if search_clicked {
-                    response.request_focus();
-                }
-
-                if response.changed() {
-                    self.rebuild_visible();
-                }
-
-                if theme::clear_search_button(ui, colors) {
-                    self.search.clear();
-                    self.search_open = false;
-                    self.rebuild_visible();
-                }
-            }
-
             let previous_sort = self.sort_mode;
             egui::ComboBox::from_id_salt("music_sort")
                 .selected_text(match self.sort_mode {
@@ -1766,8 +1844,11 @@ impl Aurora {
                 self.rebuild_visible();
             }
 
-            if ui.button("+ Add").clicked() {
+            if ui.button("+ Add Songs").clicked() {
                 self.open_dialog(false, ctx);
+            }
+            if ui.button("Add Folder").clicked() {
+                self.open_dialog(true, ctx);
             }
             if theme::primary_button(ui, "Play All", colors) {
                 self.play_all();
@@ -1806,6 +1887,7 @@ impl Aurora {
         };
 
         if count == 0 {
+            let no_matches = !queue_mode && !self.search.trim().is_empty();
             ui.vertical_centered(|ui| {
                 ui.add_space(50.0);
 
@@ -1819,23 +1901,32 @@ impl Aurora {
                 ui.add_space(16.0);
 
                 ui.label(
-                    RichText::new(
-                        if queue_mode {
-                            "Your queue is empty"
-                        } else {
-                            "No songs found"
-                        },
-                    )
+                    RichText::new(if queue_mode {
+                        "Your queue is empty"
+                    } else if no_matches {
+                        "No matching songs"
+                    } else {
+                        "No songs found"
+                    })
                     .size(20.0)
                     .strong(),
                 );
 
                 ui.label(
-                    RichText::new(
-                        "Add music or drag audio files here.",
-                    )
+                    RichText::new(if no_matches {
+                        "Try another title, artist, or album search."
+                    } else {
+                        "Add music or drag audio files here."
+                    })
                     .color(colors.secondary),
                 );
+
+                if no_matches && ui.button("Clear search").clicked() {
+                    self.search.clear();
+                    self.search_open = false;
+                    self.search_focus_requested = false;
+                    self.rebuild_visible();
+                }
             });
 
             return;
@@ -1985,38 +2076,48 @@ impl Aurora {
                         .clamp(12.0, 48.0)
                             as usize;
 
-                        ui.painter().text(
-                            egui::pos2(
-                                title_x,
-                                title_y,
-                            ),
-                            egui::Align2::LEFT_CENTER,
-                            shorten(
-                                &track.title,
-                                title_limit,
-                            ),
-                            egui::FontId::proportional(if current { 16.0 } else { 15.0 }),
+                        let title_font_size = if current { 16.0 } else { 15.0 };
+                        let title_position = egui::pos2(title_x, title_y);
+                        let title_max_width = (content_rect.width() - 150.0).max(1.0);
+                        if !self.script_text_cache.paint_left_center(
+                            ui,
+                            &track.title,
+                            title_font_size,
                             colors.text,
-                        );
+                            title_position,
+                            title_max_width,
+                        ) {
+                            ui.painter().text(
+                                title_position,
+                                egui::Align2::LEFT_CENTER,
+                                shorten(&track.title, title_limit),
+                                egui::FontId::proportional(title_font_size),
+                                colors.text,
+                            );
+                        }
 
                         if !self.state.compact_mode {
-                            ui.painter().text(
-                                egui::pos2(
-                                    title_x,
-                                    rect.center().y + 11.0,
-                                ),
-                                egui::Align2::LEFT_CENTER,
-                                shorten(
-                                    &format!(
-                                        "{}  -  {}",
-                                        track.artist,
-                                        track.album
-                                    ),
-                                    title_limit + 6,
-                                ),
-                                egui::FontId::proportional(12.0),
-                                row_secondary,
+                            let subtitle = format!("{}  -  {}", track.artist, track.album);
+                            let subtitle_position = egui::pos2(
+                                title_x,
+                                rect.center().y + 11.0,
                             );
+                            if !self.script_text_cache.paint_left_center(
+                                ui,
+                                &subtitle,
+                                12.0,
+                                row_secondary,
+                                subtitle_position,
+                                title_max_width,
+                            ) {
+                                ui.painter().text(
+                                    subtitle_position,
+                                    egui::Align2::LEFT_CENTER,
+                                    shorten(&subtitle, title_limit + 6),
+                                    egui::FontId::proportional(12.0),
+                                    row_secondary,
+                                );
+                            }
                         }
 
                         ui.painter().text(
@@ -2279,22 +2380,34 @@ impl Aurora {
 
                     ui.add_space(22.0);
 
-                    ui.label(
-                        RichText::new(&track.title)
-                            .size(28.0)
-                            .strong(),
+                    metadata_label(
+                        &mut self.script_text_cache,
+                        ui,
+                        &track.title,
+                        28.0,
+                        colors.text,
+                        64,
+                        true,
                     );
 
-                    ui.label(
-                        RichText::new(&track.artist)
-                            .size(18.0)
-                            .color(colors.secondary),
+                    metadata_label(
+                        &mut self.script_text_cache,
+                        ui,
+                        &track.artist,
+                        18.0,
+                        colors.secondary,
+                        72,
+                        false,
                     );
 
-                    ui.label(
-                        RichText::new(&track.album)
-                            .size(15.0)
-                            .color(colors.secondary),
+                    metadata_label(
+                        &mut self.script_text_cache,
+                        ui,
+                        &track.album,
+                        15.0,
+                        colors.secondary,
+                        72,
+                        false,
                     );
 
                     ui.add_space(12.0);
@@ -2593,6 +2706,28 @@ impl Aurora {
                     }
                 });
 
+                #[cfg(windows)]
+                {
+                    ui.add_space(16.0);
+
+                    theme::card(ui, colors, |ui| {
+                        theme::section(ui, "Windows Default Apps", colors);
+                        ui.label(
+                            RichText::new(
+                                "To make Aurora Music the default, open Windows Settings → Apps → Default apps, search for Aurora Music, then choose it for the audio formats you want. Windows requires you to confirm; the installer does not change your existing defaults.",
+                            )
+                            .color(colors.secondary),
+                        );
+
+                        ui.add_space(8.0);
+                        if ui.button("Open Default apps settings").clicked() {
+                            if let Err(message) = open_windows_default_apps_settings() {
+                                self.error = Some(message);
+                            }
+                        }
+                    });
+                }
+
                 ui.add_space(16.0);
 
                 theme::card(ui, colors, |ui| {
@@ -2728,6 +2863,7 @@ impl Aurora {
                                 ("S", "Shuffle"),
                                 ("R", "Repeat mode"),
                                 ("Ctrl + O", "Open music files"),
+                                ("Ctrl + F", "Search songs, artists, or albums"),
                             ] {
                                 ui.strong(key);
 
@@ -2930,6 +3066,41 @@ impl eframe::App for Aurora {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_files_keep_unicode_spaces_and_deduplicate() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "aurora-startup-{}-{}",
+            std::process::id(),
+            unique,
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let first = directory.join("Música — नमस्ते — বাংলা.mp3");
+        let second = directory.join("second song with spaces.wav");
+        let ignored = directory.join("cover art.png");
+        std::fs::write(&first, b"").unwrap();
+        std::fs::write(&second, b"").unwrap();
+        std::fs::write(&ignored, b"").unwrap();
+
+        let paths = startup_audio_paths([
+            first.as_os_str().to_os_string(),
+            second.as_os_str().to_os_string(),
+            first.as_os_str().to_os_string(),
+            ignored.as_os_str().to_os_string(),
+            directory.join("missing.mp3").into_os_string(),
+        ]);
+
+        assert_eq!(
+            paths,
+            vec![first.canonicalize().unwrap(), second.canonicalize().unwrap()],
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn disabling_shuffle_restores_the_original_order() {

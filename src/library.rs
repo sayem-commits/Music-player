@@ -17,6 +17,7 @@ use std::sync::mpsc::{
 
 use std::thread;
 
+use unicode_segmentation::UnicodeSegmentation;
 use walkdir::WalkDir;
 
 pub const AUDIO_EXTENSIONS: &[&str] = &[
@@ -521,16 +522,20 @@ pub fn format_time(seconds: f64) -> String {
 }
 
 pub fn shorten(text: &str, maximum: usize) -> String {
-    if text.chars().count() <= maximum {
-        text.to_owned()
-    } else {
-        format!(
-            "{}...",
-            text.chars()
-                .take(maximum.saturating_sub(3))
-                .collect::<String>()
-        )
+    let graphemes = text.graphemes(true).collect::<Vec<_>>();
+    if graphemes.len() <= maximum {
+        return text.to_owned();
     }
+    if maximum == 0 {
+        return String::new();
+    }
+
+    let prefix = graphemes
+        .iter()
+        .take(maximum - 1)
+        .copied()
+        .collect::<String>();
+    format!("{prefix}…")
 }
 
 #[cfg(test)]
@@ -550,6 +555,14 @@ mod tests {
         assert_eq!(format_time(0.0), "00:00");
         assert_eq!(format_time(65.0), "01:05");
         assert_eq!(format_time(3661.0), "1:01:01");
+    }
+
+    #[test]
+    fn shortening_keeps_indic_graphemes_intact() {
+        assert_eq!(shorten("किXY", 2), "कि…");
+        assert_eq!(shorten("ক্ষXY", 2), "ক্ষ…");
+        assert_eq!(shorten("কীXY", 2), "কী…");
+        assert_eq!(shorten("বাংলা", 0), "");
     }
 
     #[test]
