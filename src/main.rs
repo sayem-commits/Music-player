@@ -16,6 +16,8 @@ use audio::{
 
 use library::{
     format_time,
+    is_audio,
+    read_track,
     shorten,
     ArtworkLoader,
     LibraryEvent,
@@ -80,6 +82,13 @@ fn application_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    let startup_files = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter(|path| path.is_file() && is_audio(path))
+        .map(|path| path.canonicalize().unwrap_or(path))
+        .collect::<Vec<_>>();
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
@@ -98,9 +107,9 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             Ok(Box::new(
-                Aurora::new(cc),
+                Aurora::new(cc, startup_files),
             ))
         }),
     )
@@ -255,7 +264,10 @@ struct Aurora {
 }
 
 impl Aurora {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        startup_files: Vec<PathBuf>,
+    ) -> Self {
         let mut state: SavedState = cc.storage
             .and_then(|storage| {
                 eframe::get_value(
@@ -274,6 +286,25 @@ impl Aurora {
             1.0,
         );
 
+        let mut startup_track = None;
+        for path in startup_files {
+            let index = match state.tracks
+                .iter()
+                .position(|track| track.path == path)
+            {
+                Some(index) => index,
+                None => {
+                    let index = state.tracks.len();
+                    state.tracks.push(read_track(&path));
+                    index
+                }
+            };
+
+            if startup_track.is_none() {
+                startup_track = Some(index);
+            }
+        }
+
         theme::install_script_fonts(&cc.egui_ctx);
 
         theme::apply(
@@ -291,7 +322,7 @@ impl Aurora {
         )
         .collect();
 
-        Self {
+        let mut app = Self {
             state,
 
             audio: AudioEngine::new(
@@ -361,7 +392,13 @@ impl Aurora {
             sleep_deadline: None,
 
             sleep_timer_expired: false,
+        };
+
+        if let Some(index) = startup_track {
+            app.start_visible(index);
         }
+
+        app
     }
 
     fn update_sleep_timer(&mut self, ctx: &egui::Context) {

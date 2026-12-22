@@ -311,6 +311,27 @@ jobs:
             exit 1
           }
 
+          $registeredApps = Get-Item -LiteralPath "HKCU:\Software\RegisteredApplications"
+          $capabilitiesPath = $registeredApps.GetValue("Aurora Music")
+          if ($capabilitiesPath -ne "Software\Aurora Music\Capabilities") {
+            Write-Host "::error::Aurora Music was not registered in Windows Default Apps."
+            exit 1
+          }
+
+          $fileAssociations = Get-Item -LiteralPath "HKCU:\Software\Aurora Music\Capabilities\FileAssociations"
+          foreach ($extension in @(".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".oga", ".aiff", ".aif", ".mp4", ".alac", ".mka", ".mp2", ".mp1", ".caf", ".wave")) {
+            if ($fileAssociations.GetValue($extension) -ne "AuroraMusic.Audio") {
+              Write-Host "::error::Missing Windows file association registration for $extension."
+              exit 1
+            }
+          }
+
+          $openCommand = (Get-Item -LiteralPath "HKCU:\Software\Classes\AuroraMusic.Audio\shell\open\command").GetValue("")
+          if ($openCommand -notmatch "Aurora-Music\.exe" -or $openCommand -notmatch "%1") {
+            Write-Host "::error::Aurora Music's file-open command is not registered correctly."
+            exit 1
+          }
+
           $uninstallProcess = Start-Process `
             -FilePath $uninstaller `
             -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") `
@@ -324,6 +345,16 @@ jobs:
 
           if (Test-Path $appExe) {
             Write-Host "::error::Uninstaller left the application executable behind."
+            exit 1
+          }
+
+          $registeredApps = Get-Item -LiteralPath "HKCU:\Software\RegisteredApplications" -ErrorAction SilentlyContinue
+          if ($null -ne $registeredApps -and ($registeredApps.GetValueNames() -contains "Aurora Music")) {
+            Write-Host "::error::Uninstaller left Aurora Music in Windows Default Apps."
+            exit 1
+          }
+          if ((Test-Path "HKCU:\Software\Aurora Music\Capabilities") -or (Test-Path "HKCU:\Software\Classes\AuroraMusic.Audio")) {
+            Write-Host "::error::Uninstaller left Aurora Music association keys behind."
             exit 1
           }
 
